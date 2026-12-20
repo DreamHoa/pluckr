@@ -23,6 +23,12 @@ With nothing selected, the same button opens your pinned tools and a search box 
 
 <p align="center"><img src="docs/readme/demo-en.gif" width="760" alt="Select a formula, press the mouse Back button, and the result appears next to the pointer"></p>
 
+
+
+https://github.com/user-attachments/assets/cebe1cd1-a360-4f5c-a3eb-bdb16a2597fa
+
+
+
 ## Features
 
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |

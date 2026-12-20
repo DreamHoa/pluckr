@@ -10,6 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/DreamHoa/pluckr)](https://github.com/DreamHoa/pluckr/releases/latest)
 [![License](https://img.shields.io/github/license/DreamHoa/pluckr)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+[![Website](https://img.shields.io/badge/Website-dreamhoa.github.io%2Fpluckr-2563eb)](https://dreamhoa.github.io/pluckr/?lang=zh)
 
 **选中即摘，轻拨直达。** Windows 上的划词工具。
 
@@ -23,11 +24,7 @@
 
 <p align="center"><img src="docs/readme/demo-zh.gif" width="760" alt="选中算式，按鼠标后退键，结果出现在鼠标旁边"></p>
 
-
-
 https://github.com/user-attachments/assets/3bbec9de-b620-4053-aa6a-1dc4e054f05a
-
-
 
 ## 功能
 

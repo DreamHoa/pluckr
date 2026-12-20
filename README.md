@@ -10,6 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/DreamHoa/pluckr)](https://github.com/DreamHoa/pluckr/releases/latest)
 [![License](https://img.shields.io/github/license/DreamHoa/pluckr)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+[![Website](https://img.shields.io/badge/Website-dreamhoa.github.io%2Fpluckr-2563eb)](https://dreamhoa.github.io/pluckr/?lang=en)
 
 **Pluck it. Right here.** Text selection tools for Windows.
 
@@ -23,11 +24,7 @@ With nothing selected, the same button opens your pinned tools and a search box 
 
 <p align="center"><img src="docs/readme/demo-en.gif" width="760" alt="Select a formula, press the mouse Back button, and the result appears next to the pointer"></p>
 
-
-
 https://github.com/user-attachments/assets/cebe1cd1-a360-4f5c-a3eb-bdb16a2597fa
-
-
 
 ## Features
 

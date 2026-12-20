@@ -23,6 +23,12 @@
 
 <p align="center"><img src="docs/readme/demo-zh.gif" width="760" alt="选中算式，按鼠标后退键，结果出现在鼠标旁边"></p>
 
+
+
+https://github.com/user-attachments/assets/3bbec9de-b620-4053-aa6a-1dc4e054f05a
+
+
+
 ## 功能
 
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |

@@ -11,11 +11,15 @@
 [![License](https://img.shields.io/github/license/DreamHoa/pluckr)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 
-Windows 上的划词工具。选中一段文字，按一下鼠标**后退键**，鼠标旁边弹出一个小面板：
-单词直接显示词典释义，算式直接显示结果，下面列出能处理这段文字的功能，例如翻译、网页搜索、记到备忘录。
-没选中文字时按同一个键，显示固定的常用功能和搜索框，可以搜应用和功能。
+**选中即摘，轻拨直达。** Windows 上的划词工具。
 
-Pluckr 是一个很小的原生程序（Tauri 2 + Rust，使用系统自带的 WebView2），功能都做成插件，插件页面打开时才加载。
+选中一段文字，按一下鼠标**后退键**，鼠标旁边弹出一个小面板：
+
+- **选中算式**：结果已经算好，点一下就复制。
+- **选中单词**：直接显示词典释义，离线可用。
+- **选中句子**：翻译后一键贴回，替换原文。
+
+没选中文字时按同一个键，显示固定的常用功能和搜索框，可以搜应用和功能。
 
 <p align="center"><img src="docs/readme/demo-zh.gif" width="760" alt="选中算式，按鼠标后退键，结果出现在鼠标旁边"></p>
 
@@ -23,28 +27,35 @@ Pluckr 是一个很小的原生程序（Tauri 2 + Rust，使用系统自带的 W
 
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |
 |---|---|
-| <img src="docs/readme/icons/pluckr.svg" width="18" height="18" align="top">&nbsp;**划⁠词⁠面⁠板** | 在鼠标旁弹出，可以直接用方向键、Enter、Esc 操作。选中文件时也能用（复制路径、复制文件名）。 |
+| <img src="docs/readme/icons/calc.svg" width="18" height="18" align="top">&nbsp;**计⁠算⁠稿⁠纸** | 选中算式直接出结果，点结果复制；也能打开稿纸一行一行算。 |
 | <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**词⁠典** | 离线英汉词典（ECDICT，约 76 万词条），拼错的词自动纠正。 |
-| <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**翻⁠译** | DeepL、谷歌翻译、微软翻译、阿里翻译、百度翻译和 OpenAI 兼容接口（可添加多个），使用自己的 API 密钥。译文可以贴回替换原文。 |
-| <img src="docs/readme/icons/web-search.svg" width="18" height="18" align="top">&nbsp;**搜⁠索** | 搜本机应用（中文名支持拼音）和插件功能。「文件搜索」插件按名称搜本机文件（由 Everything 提供）；在它的设置里打开「在面板搜索中显示文件」，面板搜索框也会列出文件。 |
-| <img src="docs/readme/icons/memo.svg" width="18" height="18" align="top">&nbsp;**备⁠忘⁠录** | Markdown 实时预览，支持表格和图片。一条一个 `.md` 文件，删除的 30 天内可恢复。 |
-| <img src="docs/readme/icons/calc.svg" width="18" height="18" align="top">&nbsp;**计⁠算⁠稿⁠纸** | 选中算式直接出结果，也能当稿纸一行一行算。 |
-| <img src="docs/readme/icons/phone-transfer.svg" width="18" height="18" align="top">&nbsp;**手⁠机⁠互⁠传** | 在局域网里把手机上的文字、照片、文件发到电脑，或取走电脑剪贴板里的内容。安卓用自带的 App，iPhone 用快捷指令。 |
-| <img src="docs/readme/icons/system.svg" width="18" height="18" align="top">&nbsp;**滚⁠动⁠模⁠式** | 按快捷键后，移动鼠标就是滚动，适合滚轮坏了的鼠标。 |
-| <img src="docs/readme/icons/tools.svg" width="18" height="18" align="top">&nbsp;**插⁠件** | 插件就是一个文件夹，里面一个 `plugin.json` 加网页。可以导入文件夹或 `.zip`。 |
+| <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**翻⁠译** | DeepL、谷歌翻译、微软翻译、阿里翻译、百度翻译和 OpenAI 兼容接口（可添加多个），使用自己的 API 密钥。译文一键贴回替换原文。 |
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/readme/zh-dictionary.png" alt="查词典"></td>
     <td width="33%"><img src="docs/readme/zh-formula.png" alt="算式结果"></td>
+    <td width="33%"><img src="docs/readme/zh-dictionary.png" alt="查词典"></td>
     <td width="33%"><img src="docs/readme/zh-search.png" alt="搜索应用和功能"></td>
   </tr>
   <tr align="center">
-    <td>查词典</td>
     <td>算式结果</td>
+    <td>查词典</td>
     <td>搜索应用和功能</td>
   </tr>
 </table>
+
+### 顺手的小功能
+
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |
+|---|---|
+| <img src="docs/readme/icons/web-search.svg" width="18" height="18" align="top">&nbsp;**搜⁠索** | 搜本机应用（中文名支持拼音）和插件功能。「文件搜索」插件按名称搜本机文件（由 Everything 提供）；在它的设置里打开「在面板搜索中显示文件」，面板搜索框也会列出文件。 |
+| <img src="docs/readme/icons/memo.svg" width="18" height="18" align="top">&nbsp;**备⁠忘⁠录** | Markdown 实时预览，支持表格和图片；「记到备忘录」把选中的文字存成一条。一条一个 `.md` 文件，删除的 30 天内可恢复。 |
+| <img src="docs/readme/icons/phone-transfer.svg" width="18" height="18" align="top">&nbsp;**手⁠机⁠互⁠传** | 在局域网里把手机上的文字、照片、文件发到电脑，或取走电脑剪贴板里的内容。安卓用自带的 App，iPhone 用快捷指令。 |
+| <img src="docs/readme/icons/system.svg" width="18" height="18" align="top">&nbsp;**滚⁠动⁠模⁠式** | 按快捷键后，移动鼠标就是滚动，适合滚轮坏了的鼠标。 |
+| <img src="docs/readme/icons/tools.svg" width="18" height="18" align="top">&nbsp;**插⁠件** | 插件就是一个文件夹，里面一个 `plugin.json` 加网页。可以导入文件夹或 `.zip`。 |
+| <img src="docs/readme/icons/pluckr.svg" width="18" height="18" align="top">&nbsp;**键⁠盘⁠和⁠文⁠件** | 面板可以直接用方向键、Enter、Esc 操作；选中文件时可以复制路径、复制文件名。 |
+
+Pluckr 是一个很小的原生程序（Tauri 2 + Rust，使用系统自带的 WebView2），功能都做成插件，插件页面打开时才加载。
 
 界面有简体中文和英文，默认跟随 Windows 的显示语言。
 

@@ -11,11 +11,15 @@
 [![License](https://img.shields.io/github/license/DreamHoa/pluckr)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 
-Text selection tools for Windows. Select some text and press the mouse **Back** button: a small panel opens next to the pointer.
-Look up a word, see the result of a formula, or pick an action for the selection — translate, search the web, save to notes, and more.
-With nothing selected, the same button opens your pinned tools and a search box for apps and features.
+**Pluck it. Right here.** Text selection tools for Windows.
 
-Pluckr is a small native host (Tauri 2 + Rust, using the system's WebView2) with features built as plugins. Plugin pages load only when you open them.
+Select some text and press the mouse **Back** button. A small panel opens next to the pointer:
+
+- **Select a formula** and the result is already there. Click it to copy.
+- **Select a word** and see its dictionary entry, offline.
+- **Select a sentence** and translate it, then paste the translation back over the original.
+
+With nothing selected, the same button opens your pinned tools and a search box for apps and features.
 
 <p align="center"><img src="docs/readme/demo-en.gif" width="760" alt="Select a formula, press the mouse Back button, and the result appears next to the pointer"></p>
 
@@ -23,15 +27,9 @@ Pluckr is a small native host (Tauri 2 + Rust, using the system's WebView2) with
 
 | &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |
 |---|---|
-| <img src="docs/readme/icons/pluckr.svg" width="18" height="18" align="top">&nbsp;**Selection&nbsp;panel** | Opens next to the pointer and works with the keyboard (arrow keys, Enter, Esc). Also works on selected files (copy path, copy name). |
+| <img src="docs/readme/icons/calc.svg" width="18" height="18" align="top">&nbsp;**Calculator** | Select a formula to see the result; click the result to copy it. Open the scratchpad to work line by line. |
 | <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**Dictionary** | Offline English–Chinese dictionary (ECDICT, ~760,000 entries) with spelling correction. |
-| <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**Translate** | DeepL, Google, Microsoft, Alibaba, Baidu and any OpenAI-compatible API (you can add several). Uses your own API keys. Can paste the translation back over the selection. |
-| <img src="docs/readme/icons/web-search.svg" width="18" height="18" align="top">&nbsp;**Search** | Search installed apps (including pinyin for Chinese names) and plugin features. The File search plugin finds files on this PC by name, powered by Everything; turn on **Show files in panel search** in its settings to include files in the panel too. |
-| <img src="docs/readme/icons/memo.svg" width="18" height="18" align="top">&nbsp;**Notes** | Markdown notes with live preview, tables and images. One `.md` file per note; deleted notes can be restored for 30 days. |
-| <img src="docs/readme/icons/calc.svg" width="18" height="18" align="top">&nbsp;**Calculator** | Select a formula to see the result, or use the scratchpad to work line by line. |
-| <img src="docs/readme/icons/phone-transfer.svg" width="18" height="18" align="top">&nbsp;**Phone&nbsp;transfer** | Send text, photos and files from your phone to the PC, or get the PC's clipboard on your phone, over the local network. Android app included; iPhone uses a Shortcut. |
-| <img src="docs/readme/icons/system.svg" width="18" height="18" align="top">&nbsp;**Scroll&nbsp;mode** | A shortcut that turns mouse movement into scrolling, useful when the scroll wheel doesn't work. |
-| <img src="docs/readme/icons/tools.svg" width="18" height="18" align="top">&nbsp;**Plugins** | A plugin is a folder with a `plugin.json` and a web page. Import a folder or a `.zip`. |
+| <img src="docs/readme/icons/translate.svg" width="18" height="18" align="top">&nbsp;**Translate** | DeepL, Google, Microsoft, Alibaba, Baidu and any OpenAI-compatible API (you can add several). Uses your own API keys. Paste the translation back over the selection with one click. |
 
 <table>
   <tr>
@@ -42,6 +40,19 @@ Pluckr is a small native host (Tauri 2 + Rust, using the system's WebView2) with
     <td width="50%" align="center"><img src="docs/readme/en-search.png" alt="Search apps and features"><br>Search apps and features</td>
   </tr>
 </table>
+
+### Handy extras
+
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | |
+|---|---|
+| <img src="docs/readme/icons/web-search.svg" width="18" height="18" align="top">&nbsp;**Search** | Search installed apps (including pinyin for Chinese names) and plugin features. The File search plugin finds files on this PC by name, powered by Everything; turn on **Show files in panel search** in its settings to include files in the panel too. |
+| <img src="docs/readme/icons/memo.svg" width="18" height="18" align="top">&nbsp;**Memo** | Markdown notes with live preview, tables and images. **Add to Memo** saves the selection as a note. One `.md` file per note; deleted notes can be restored for 30 days. |
+| <img src="docs/readme/icons/phone-transfer.svg" width="18" height="18" align="top">&nbsp;**Phone&nbsp;transfer** | Send text, photos and files from your phone to the PC, or get the PC's clipboard on your phone, over the local network. Android app included; iPhone uses a Shortcut. |
+| <img src="docs/readme/icons/system.svg" width="18" height="18" align="top">&nbsp;**Scroll&nbsp;mode** | A shortcut that turns mouse movement into scrolling, useful when the scroll wheel doesn't work. |
+| <img src="docs/readme/icons/tools.svg" width="18" height="18" align="top">&nbsp;**Plugins** | A plugin is a folder with a `plugin.json` and a web page. Import a folder or a `.zip`. |
+| <img src="docs/readme/icons/pluckr.svg" width="18" height="18" align="top">&nbsp;**Keyboard&nbsp;and&nbsp;files** | The panel works with the keyboard (arrow keys, Enter, Esc). With files selected, it offers **Copy path** and **Copy name**. |
+
+Pluckr is a small native host (Tauri 2 + Rust, using the system's WebView2) with features built as plugins. Plugin pages load only when you open them.
 
 The interface is available in English and Simplified Chinese and follows the Windows display language by default.
 
@@ -56,7 +67,7 @@ Requirements: Windows 10 or 11, 64-bit. The installer sets up WebView2 if it's m
 
 Pluckr starts with Windows by default. To change this, go to Settings → General → Run at startup.
 
-To upgrade, run the new installer over the old one. Settings, plugins and notes are kept.
+To upgrade, run the new installer over the old one. Settings, plugins and Memo notes are kept.
 
 ## Usage
 

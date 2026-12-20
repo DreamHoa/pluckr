@@ -1,0 +1,158 @@
+# 发版：在公开仓库推送 v* 标签后，检查 → 打正式安装包 → 建一个草稿 Release（附安装包、安卓 App、SHA-256），由人在网页上检查后点 Publish。
+# 只在公开仓库运行（开发仓库里这个文件不起作用）。正式包用 Cargo.toml 的完整优化（LTO、单路编译），和 windows.yml 推 main 时一样。
+# 安卓 App 不在这里构建：仓库里的 src-tauri/phone/pluckr.apk 已经签好名，签名密钥不放到 GitHub 上。
+# 做法参考 Pot（pot-app/pot-desktop 的 .github/workflows/package.yml：打标签触发、Actions 打包、附件上传到 Release）；
+# 另加 GitHub 的构建来源证明（actions/attest-build-provenance），安装包没有代码签名，用它可以核对安装包确实由这个仓库的这次提交构建：
+#   gh attestation verify Pluckr_x.y.z_x64-setup.exe -R DreamHoa/pluckr
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # 不用 Windows 也能查的：插件和前端的单元测试、页面测试、Rust 单元测试和 clippy（和 windows.yml 的 check 相同）
+  check:
+    if: github.repository == 'DreamHoa/pluckr'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # Error-Mode=any：连不上软件源就当场报错，不要挨个等超时
+      - name: 装系统库
+        run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - run: npm ci
+
+      - name: 前端构建
+        run: npm run build
+
+      - name: 插件和前端的单元测试、页面测试
+        timeout-minutes: 5
+        run: node --test --test-timeout=40000 "plugins/*/test/*.test.mjs" "src/test/*.test.mjs"
+
+      - name: Rust 单元测试
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: clippy（有警告就算不过）
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+  build:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # 建 Release
+      id-token: write # 构建来源证明
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 标签要和 package.json 的版本一致
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "::error::标签 ${GITHUB_REF_NAME} 和 package.json 的版本 $v 对不上"
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      # 打包要的 NSIS：Tauri 自己的下载地址曾经一直回 504，所以缓存起来，没缓存时用 gh 从 Tauri 的发布页下好、放到 Tauri 找的位置。
+      # Tauri 用之前会核对校验值，对不上就按原来的路重新下。版本取自 tauri-bundler 2.10.4 的 src/bundle/windows/nsis/mod.rs，升级 Tauri 时一起改
+      - uses: actions/cache@v6
+        id: nsis
+        with:
+          path: ~/AppData/Local/tauri/NSIS
+          key: tauri-nsis-3.13-utils-0.5.3
+
+      - name: 没缓存时预先放好 NSIS
+        if: steps.nsis.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tools = "$env:LOCALAPPDATA\tauri"
+          gh release download nsis-3.13 -R tauri-apps/binary-releases -p nsis-3.13.zip -D $env:RUNNER_TEMP
+          Expand-Archive "$env:RUNNER_TEMP\nsis-3.13.zip" $tools -Force
+          Rename-Item "$tools\nsis-3.13" NSIS
+          gh release download nsis_tauri_utils-v0.5.3 -R tauri-apps/nsis-tauri-utils -p nsis_tauri_utils.dll -D "$tools\NSIS\Plugins\x86-unicode\additional"
+
+      # 词典数据不在仓库里：下载固定版本的 ECDICT 基础版（校验 sha256）生成到 plugins/translate/dict/，由 tauri.windows.conf.json 带进安装包
+      - name: 生成翻译插件的词典数据
+        run: node plugins/translate/build-dict.mjs
+
+      - name: 打 NSIS 安装包（正式包：完整优化）
+        run: npx tauri build --bundles nsis
+
+      - name: 整理附件
+        shell: bash
+        run: |
+          mkdir out
+          cp "src-tauri/target/release/bundle/nsis/Pluckr_${VERSION}_x64-setup.exe" out/
+          cp src-tauri/phone/pluckr.apk "out/Pluckr_${VERSION}_android.apk"
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/Pluckr_*
+
+      # 草稿：只有仓库成员看得到，检查附件和说明后在网页上点 Publish 才公开
+      - name: 建草稿 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          ## Install
+
+          Download \`Pluckr_${VERSION}_x64-setup.exe\` and run it (Windows 10 or 11, 64-bit).
+          The installer isn't code-signed, so Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+          To check that the installer was built from this repository: \`gh attestation verify Pluckr_${VERSION}_x64-setup.exe -R ${GITHUB_REPOSITORY}\`
+
+          \`Pluckr_${VERSION}_android.apk\` is the phone transfer app for Android. The PC app also offers it for download.
+
+          ## 安装
+
+          下载 \`Pluckr_${VERSION}_x64-setup.exe\` 并运行（Windows 10 或 11，64 位）。
+          安装程序没有代码签名，Windows SmartScreen 可能提示「Windows 已保护你的电脑」，点击「**更多信息**」→「**仍要运行**」即可。
+          核对安装包确实由这个仓库构建：\`gh attestation verify Pluckr_${VERSION}_x64-setup.exe -R ${GITHUB_REPOSITORY}\`
+
+          \`Pluckr_${VERSION}_android.apk\` 是安卓手机互传 App，电脑端也提供下载。
+          EOF
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "Pluckr $VERSION" --notes-file notes.md

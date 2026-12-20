@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="r"><rect width="64" height="64" rx="18"/></clipPath></defs><g clip-path="url(#r)">
+  <rect width="64" height="64" fill="#2f6fde"/>
+  <text x="20" y="34" font-family="Microsoft YaHei, sans-serif" font-size="24" font-weight="bold" fill="#fff" text-anchor="middle">文</text>
+  <text x="44" y="52" font-family="Segoe UI, sans-serif" font-size="24" font-weight="bold" fill="#cfe0ff" text-anchor="middle">A</text>
+</g></svg>

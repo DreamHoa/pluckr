@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 用大屏排法（左栏电脑、右栏按钮或设置）：窗口宽 ≥ 600dp 时是 true，见 values-w600dp。
+         写成资源而不是在代码里比宽度：系统据此知道 600dp 是断点，拖分屏分隔线越过它时重建页面 -->
+    <bool name="wide">false</bool>
+</resources>

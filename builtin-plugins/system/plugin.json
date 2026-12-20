@@ -1,0 +1,12 @@
+{
+  "id": "system",
+  "name": { "zh": "系统", "en": "System" },
+  "version": "1.0.0",
+  "description": { "zh": "Pluckr 内置功能", "en": "Built into Pluckr" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "features": [
+    { "code": "settings", "explain": { "zh": "打开设置", "en": "Settings" }, "mainHide": true, "cmds": ["设置", "settings"] },
+    { "code": "scroll", "explain": { "zh": "滚动模式", "en": "Scroll mode" }, "mainHide": true, "cmds": ["滚动模式", "scroll"] }
+  ]
+}

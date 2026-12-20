@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>网页搜索</title>
+  </head>
+  <body>
+    <!-- 不显示页面（mainHide）：用浏览器打开搜索结果，然后收起面板 -->
+    <script type="module">
+      import { loadEngines, urlFor } from "./engines.js";
+      helper.onEnter(async ({ code, text, type }) => {
+        const engine = (await loadEngines()).find((e) => e.code === code);
+        // 搜索框里打的是引擎名（关键字命中）：那几个字不是要搜的，打开首页
+        if (engine) await helper.openUrl(urlFor(engine, type === "keyword" ? "" : text));
+        await helper.hideMainWindow();
+      });
+    </script>
+  </body>
+</html>

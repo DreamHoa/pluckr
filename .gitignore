@@ -1,0 +1,22 @@
+node_modules/
+dist/
+target/
+.env
+.env.*
+src-tauri/gen/
+# 翻译插件的词典数据和下载缓存：由 plugins/translate/build-dict.mjs 生成
+plugins/translate/dict/
+plugins/translate/.cache/
+# 备忘录的编辑器：由 plugins/memo/vite.config.js 打包生成（npm run build）
+plugins/memo/lib/editor.js
+# 安卓 App（android/）的构建产物和本机 SDK 路径
+android/.gradle/
+android/**/build/
+android/local.properties
+
+# 签名密钥（正式签名材料放在仓库外）
+*.jks
+*.keystore
+*.p12
+*.pfx
+android/key.properties

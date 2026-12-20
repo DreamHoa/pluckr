@@ -1,0 +1,653 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>手机互传</title>
+    <!-- 手机互传页面。主视图照 LocalSend 的「接收」页：居中的电脑图标、设备名、状态，四行连接信息，
+         一行 Wi-Fi 提示，底部 iPhone、Android 两张卡片。两张卡片点进去是步骤视图（「方法一：扫码」「方法二：链接」两张卡并排，
+         下面是添加 / 安装后的几步），带「返回」，Esc 也返回。
+         iPhone 快捷指令事先在手机上做好、分享成 iCloud 链接，这里只给链接和二维码，不教怎么搭。
+         二维码用同文件夹的 qrcodegen.js 现场画（快捷指令链接、安卓 App 下载地址都是）。
+         数据只来自 helper.phoneStatus()（src-tauri/src/phone.rs）；设置在插件设置窗口里填，这里只显示，没有开启时提示去设置里开。 -->
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      .mono {
+        font-family: Consolas, "Cascadia Mono", monospace;
+      }
+      .muted {
+        color: var(--pk-text-muted);
+      }
+      button.copy {
+        min-width: 60px;
+        font-size: var(--pk-fs-small);
+        padding: 3px 12px;
+      }
+      /* 复制按钮按「复制」「已复制」里长的那个定宽：另一个字放在看不见、零高度的一行里撑宽度，换字时按钮和同一列的按钮都不变宽 */
+      button.copy[data-alt]::after {
+        content: attr(data-alt);
+        display: block;
+        height: 0;
+        overflow: hidden;
+        visibility: hidden;
+      }
+
+      /* 主视图：整体居中，内容多（150% 缩放）时可滚动 */
+      #ps-main {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 24px 16px 20px;
+        text-align: center;
+      }
+      #ps-icon {
+        width: 48px;
+        height: 48px;
+        color: var(--pk-accent);
+      }
+      #ps-icon.off {
+        color: var(--pk-text-muted);
+      }
+      #ps-name {
+        margin: 6px 0 2px;
+        font-size: var(--pk-fs-display);
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      #ps-status {
+        font-size: var(--pk-fs-small);
+      }
+      #ps-status .dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        margin-right: 6px;
+        border-radius: 50%;
+        background: var(--pk-text-muted);
+      }
+      #ps-status.on .dot {
+        background: var(--pk-success);
+      }
+      #ps-status.err {
+        color: var(--pk-danger);
+      }
+      #ps-status.err .dot {
+        background: var(--pk-danger);
+      }
+      #ps-rows {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 10px 14px;
+        align-items: center;
+        max-width: 470px;
+        margin: 20px auto 0;
+        text-align: left;
+      }
+      #ps-rows .k {
+        color: var(--pk-text-muted);
+        font-size: var(--pk-fs-small);
+      }
+      #ps-rows .v {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      /* 提示：状态之外的说明，灰色小字带 ⓘ（主视图里未开启时紧跟状态；步骤视图里在最后） */
+      .hint {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 5px;
+        margin-top: 14px;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #ps-sub .hint {
+        justify-content: flex-start;
+        margin-top: 16px;
+      }
+      .hint svg {
+        flex: none;
+        width: 14px;
+        height: 14px;
+      }
+      /* 「地址」「密钥」后面的说明图标（地址：蓝色 ⓘ 连接要求；密钥：橙色 ⚠ 明文传输的风险）。
+         鼠标移上去、或 Tab 到它上面，下面弹出提示卡片（theme.css 的 .pk-pop，和「了解更多」同一套；照 WinUI ToolTip） */
+      #ps-rows .k {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .tip-icon {
+        display: inline-grid;
+        place-items: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        cursor: help;
+      }
+      .tip-icon svg {
+        width: 15px;
+        height: 15px;
+      }
+      .tip-icon.info {
+        color: var(--pk-accent);
+      }
+      .tip-icon.warn {
+        color: var(--pk-warning-text);
+      }
+      .tip-icon:focus-visible {
+        outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
+      }
+      /* 提示只给人看：点击穿过它，盖住下面的卡片时照样点得到 */
+      #ps-tip {
+        max-width: 300px;
+        pointer-events: none;
+      }
+      /* 底部两张卡片：iPhone、Android */
+      #ps-links {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        max-width: 470px;
+        margin: 22px auto 0;
+      }
+      #ps-links button {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius-lg);
+        text-align: left;
+      }
+      #ps-links button svg {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        color: var(--pk-text-muted);
+      }
+      #ps-links .t {
+        display: block;
+        font-size: var(--pk-fs-small);
+        font-weight: 600;
+      }
+      #ps-links .s {
+        display: block;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #ps-links .chev {
+        margin-left: auto;
+        color: var(--pk-text-muted);
+      }
+
+      /* 步骤视图：顶部返回条固定，内容滚动 */
+      #ps-head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--pk-line);
+      }
+      #ps-head h1 {
+        margin: 0;
+        font-size: var(--pk-fs-subtitle);
+        font-weight: 600;
+      }
+      #ps-sub {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 16px 20px 20px;
+        line-height: 1.6;
+      }
+      /* 「方法一：扫码」「方法二：链接」两张卡并排 */
+      .ways {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .way {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 14px;
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius-lg);
+        text-align: center;
+      }
+      .way h2 {
+        margin: 0;
+        font-size: var(--pk-fs-small);
+        font-weight: 600;
+      }
+      .way .cap {
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      /* 二维码：白底黑块，深色主题下也是白底（扫码要对比度）；宽高由 qrSvg 按格数取整设 */
+      .qr {
+        display: block;
+        border-radius: var(--pk-radius-sm);
+        background: #fff;
+      }
+      .way .url {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: var(--pk-fs-small);
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      #ps-sub > h2 {
+        margin: 18px 0 6px;
+        font-size: var(--pk-fs-body);
+        font-weight: 600;
+      }
+      #ps-sub ol,
+      #ps-sub ul {
+        margin: 0;
+        padding-left: 22px;
+      }
+      #ps-sub li {
+        margin: 6px 0;
+        overflow-wrap: anywhere;
+      }
+      /* 一步里的第二行起：要照抄的值、补充说明 */
+      #ps-sub li .line {
+        margin-top: 4px;
+      }
+      #ps-sub li .line.note {
+        font-size: var(--pk-fs-small);
+        color: var(--pk-text-muted);
+      }
+      #ps-sub p {
+        margin: 8px 0;
+        overflow-wrap: anywhere;
+      }
+      /* 引号括起的按钮名、菜单名：醒目的小块 */
+      .act {
+        display: inline-block;
+        padding: 0 6px;
+        border-radius: var(--pk-radius-sm);
+        background: var(--pk-hover);
+        color: var(--pk-accent-text);
+        font-weight: 600;
+        line-height: 1.5;
+      }
+      /* 要照抄的值（地址、密钥）：等宽，后面带复制按钮 */
+      code {
+        padding: 0 4px;
+        border-radius: var(--pk-radius-sm);
+        background: var(--pk-bg-soft);
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: var(--pk-fs-small);
+        user-select: text;
+      }
+      #ps-sub li button.copy {
+        min-width: 0;
+        margin: 0 10px 0 6px;
+        padding: 0 8px;
+        font-size: var(--pk-fs-caption);
+        vertical-align: baseline;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="ps-head" hidden>
+      <button id="ps-back"></button>
+      <h1 id="ps-title"></h1>
+    </div>
+    <div id="ps-main"></div>
+    <div id="ps-sub" hidden></div>
+    <script src="qrcodegen.js"></script>
+    <script>
+      const zh = helper.lang === "zh";
+      const L = (a, b) => (zh ? a : b);
+
+      // iPhone 快捷指令的 iCloud 链接（中文版「电脑互传」、英文版「PC Transfer」）。
+      // 按界面语言给对应的那一版；快捷指令改了、重新分享链接后，这里跟着换
+      const SHORTCUT_LINK = L(
+        "https://www.icloud.com/shortcuts/fdf46f6926ee480b87f4a33e0bb7f9cf",
+        "https://www.icloud.com/shortcuts/76e44c68f80e4aef902cc783522e7f37",
+      );
+
+      // 步骤里的标记：「x」= iPhone、安卓上的按钮名 / 菜单名（醒目样式），{ADDR}、{KEY} = 本页的地址、密钥（旁边带复制按钮）。
+      // 一步里用 \n 分行：第二行起单独一行，以「~」开头的是灰色补充说明
+      const IOS_AFTER = L(
+        [
+          "打开「快捷指令」，编辑「电脑互传」，把最上面的「地址」和「密钥」改成：\n{ADDR} {KEY}\n~连不上就把地址换成本页的备用地址",
+          "打开 iPhone「设置」→「App」→「快捷指令」→「高级」，打开「允许共享大量数据」",
+          "第一次运行时会问能否访问本地网络，点「允许」",
+        ],
+        [
+          "Open「Shortcuts」, edit「PC Transfer」, and change「address」and「key」at the top to:\n{ADDR} {KEY}\n~If it can't connect, use the Backup address from this page",
+          "On the iPhone, open「Settings」→「Apps」→「Shortcuts」→「Advanced」and turn on「Allow Sharing Large Amounts of Data」",
+          "The first time it runs, it asks to access the local network: tap「Allow」",
+        ],
+      );
+      const IOS_USE = L(
+        [
+          "在照片、文件、备忘录里选中内容，点「共享」→「电脑互传」：发到电脑",
+          "直接运行「电脑互传」：选「发送」把 iPhone 剪贴板发到电脑，选「接收」取电脑剪贴板",
+          "放到主屏幕，点图标就能运行：编辑「电脑互传」，点 ⓘ，再点「添加到主屏幕」→「添加」",
+        ],
+        [
+          "Select something in Photos, Files or Notes, tap「Share」→「PC Transfer」: it goes to the PC",
+          "Run「PC Transfer」directly: choose「Send」to send the iPhone clipboard, or「Receive」to get the PC clipboard",
+          "To run it from the Home Screen: edit「PC Transfer」, tap ⓘ, then tap「Add to Home Screen」→「Add」",
+        ],
+      );
+      const APK_AFTER = L(
+        ["手机提示时，允许浏览器「安装未知应用」，然后安装", "打开「Pluckr」，选择这台电脑，输入密钥：\n{KEY}"],
+        ["When the phone asks, allow the browser to「Install unknown apps」, then install", "Open「Pluckr」, choose this PC and enter the key:\n{KEY}"],
+      );
+
+      const T = {
+        addr: L("地址", "Address"),
+        ip: L("备用地址", "Backup address"),
+        key: L("密钥", "Key"),
+        dir: L("保存到", "Save to"),
+        copy: L("复制", "Copy"),
+        copied: L("已复制", "Copied"),
+        copyLink: L("复制链接", "Copy link"),
+        open: L("打开", "Open"),
+        back: L("返回", "Back"),
+        running: L("运行中", "Running"),
+        wifi: L("手机和电脑需连接同一个 Wi-Fi", "The phone and PC must be on the same Wi-Fi"),
+        // 明文传输的风险写在页面上（不改成加密：iPhone 快捷指令不认自签名证书）
+        security: L(
+          "密钥以明文传输。同一网络中的其他设备截获密钥后，可读写这台电脑的剪贴板，并向这台电脑上传任意文件。建议仅在专用网络中使用。",
+          "The key is sent in plain text. A device on the same network that intercepts it can read and write this PC's clipboard and upload any file to it. Use only on private networks.",
+        ),
+        off: L("未启用", "Off"),
+        offHint: L("在「设置 → 插件」中启用「手机互传」", "Turn on Phone transfer in Settings → Plugins"),
+        idle: L("未运行", "Not running"),
+        noNet: L("未连接网络", "No network connection"),
+        iosT: "iPhone",
+        iosS: L("设置快捷指令", "Set up shortcut"),
+        androidT: "Android",
+        androidS: L("安装 App", "Install app"),
+        iosTitle: L("设置 iOS 快捷指令", "Set up iOS shortcut"),
+        androidTitle: L("安装 Android App", "Install Android app"),
+        scan: L("方法一：扫码", "Option 1: Scan"),
+        link: L("方法二：链接", "Option 2: Link"),
+        iosScan: L("用 iPhone 相机扫描，点击「添加快捷指令」", "Scan with the iPhone camera, then tap Add Shortcut"),
+        iosLink: L("在 iPhone 上打开此链接", "Open this link on the iPhone"),
+        apkScan: L("用手机相机或浏览器扫描", "Scan with the phone camera or browser"),
+        apkLink: L("在手机浏览器中打开", "Open it in the phone browser"),
+        iosAfter: L("添加后", "After adding it"),
+        use: L("用法", "How to use"),
+        apkAfter: L("下载后", "After downloading"),
+        noApk: L("本安装包未附带 Android App", "This installer does not include the Android app"),
+      };
+
+      let status = null;
+      let view = "main"; // main | ios | android
+      let shown = ""; // 上次画的内容，没变就不重画（免得窗口一获得焦点就把按钮焦点弄丢）
+
+      const el = (tag, props = {}, ...kids) => {
+        const e = Object.assign(document.createElement(tag), props);
+        e.append(...kids);
+        return e;
+      };
+      const $ = (id) => document.getElementById(id);
+      const svg = (html) => {
+        const box = el("div");
+        box.innerHTML = html;
+        return box.firstElementChild;
+      };
+
+      // 复制按钮：点了把 text 写进剪贴板，按钮上短暂显示「已复制」
+      function copyBtn(id, text, label = T.copy) {
+        const b = el("button", { id, className: "copy", textContent: label });
+        b.dataset.alt = T.copied;
+        b.onclick = async () => {
+          await helper.copyText(text);
+          b.textContent = T.copied;
+          setTimeout(() => (b.textContent = label), 1500);
+        };
+        return b;
+      }
+
+      // 二维码画成 SVG：每个黑格一段 "Mx,yh1v1h-1z"（坐标含 4 格白边，二维码规范要求的静区）。
+      // 每格取整数像素（约 140 像素见方），格子边缘才齐，不糊
+      function qrSvg(id, text) {
+        const qr = qrcodegen.QrCode.encodeText(text, qrcodegen.QrCode.Ecc.MEDIUM);
+        const n = qr.size + 8;
+        const px = n * Math.max(2, Math.round(140 / n));
+        let d = "";
+        for (let y = 0; y < qr.size; y++) for (let x = 0; x < qr.size; x++) if (qr.getModule(x, y)) d += `M${x + 4},${y + 4}h1v1h-1z`;
+        const s = svg(`<svg class="qr" width="${px}" height="${px}" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges" role="img"><path fill="#000"/></svg>`);
+        s.id = id;
+        s.setAttribute("aria-label", text);
+        s.firstElementChild.setAttribute("d", d);
+        return s;
+      }
+
+      const PC_ICON =
+        '<svg id="ps-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
+      const INFO_ICON =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg>';
+      const PHONE_ICON =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>';
+
+      const WARN_ICON =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4.5M12 17v.3"/></svg>';
+
+      const hint = (text, id = "") => el("div", { id, className: "hint" }, svg(INFO_ICON), el("span", { textContent: text }));
+
+      // 字段名后的说明图标：鼠标停 0.1 秒（照 Ant Design Tooltip，划过去不闪）或 Tab 到它上面，在下面弹出提示卡片；移开、失焦、Esc 收起
+      let tip = null;
+      let tipTimer = 0;
+      function hideTip() {
+        clearTimeout(tipTimer);
+        tip?.remove();
+        tip = null;
+      }
+      function showTip(anchor, text) {
+        hideTip();
+        tip = el("div", { id: "ps-tip", className: "pk-pop", role: "tooltip", textContent: text });
+        document.body.append(tip);
+        // 摆位置同 src/popup.js 的 placePopup：下面放得下放下面，否则上面；横向不出窗口，小箭头指着图标中间
+        const r = anchor.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const left = Math.max(12, Math.min(x - 24, innerWidth - tip.offsetWidth - 12));
+        const below = r.bottom + 10 + tip.offsetHeight <= innerHeight - 12;
+        tip.classList.toggle("above", !below);
+        tip.style.left = `${left}px`;
+        tip.style.top = `${below ? r.bottom + 10 : r.top - 10 - tip.offsetHeight}px`;
+        tip.style.setProperty("--arrow", `${x - left}px`);
+      }
+      function tipIcon(id, kind, text) {
+        const i = el("span", { id, className: `tip-icon ${kind}`, tabIndex: 0, role: "img", ariaLabel: text }, svg(kind === "warn" ? WARN_ICON : INFO_ICON));
+        i.onmouseenter = () => {
+          clearTimeout(tipTimer);
+          tipTimer = setTimeout(() => showTip(i, text), 100);
+        };
+        i.onfocus = () => showTip(i, text);
+        i.onmouseleave = i.onblur = hideTip;
+        return i;
+      }
+
+      function renderMain() {
+        const s = status;
+        const main = $("ps-main");
+        main.replaceChildren();
+        const icon = svg(PC_ICON);
+        const st = el("div", { id: "ps-status" });
+        let cls = "";
+        let text = T.off;
+        if (s.enabled && s.error) [cls, text] = ["err", s.error];
+        else if (s.enabled && s.running) [cls, text] = ["on", T.running];
+        else if (s.enabled) text = T.idle;
+        st.className = cls;
+        st.append(el("span", { className: "dot" }), text);
+        main.append(icon, el("div", { id: "ps-name", textContent: s.name }), st);
+        icon.classList.toggle("off", !s.enabled);
+        if (!s.enabled) {
+          main.append(hint(T.offHint, "ps-hint"));
+          return;
+        }
+
+        const rows = el("div", { id: "ps-rows" });
+        const row = (label, valueNode, btn, icon = "") => rows.append(el("span", { className: "k" }, label, icon), valueNode, btn ?? el("span"));
+        const val = (id, text, mono = true, muted = false) =>
+          el("span", { id, className: `v selectable${mono ? " mono" : ""}${muted ? " muted" : ""}`, textContent: text, title: text });
+        row(T.addr, val("ps-addr", `${s.host}:${s.port}`), copyBtn("ps-addr-copy", `${s.host}:${s.port}`), tipIcon("ps-addr-tip", "info", T.wifi));
+        if (s.ip) row(T.ip, val("ps-ip", `${s.ip}:${s.port}`), copyBtn("ps-ip-copy", `${s.ip}:${s.port}`));
+        else row(T.ip, val("ps-ip", T.noNet, false, true));
+        row(T.key, val("ps-key", s.key), copyBtn("ps-key-copy", s.key), tipIcon("ps-key-tip", "warn", T.security));
+        const open = el("button", { id: "ps-dir-open", className: "copy", textContent: T.open });
+        open.onclick = () => helper.openPath(s.saveDir);
+        row(T.dir, val("ps-dir", s.saveDir, false), open);
+
+        const card = (id, title, sub, v) => {
+          const b = el("button", { id }, svg(PHONE_ICON), el("span", {}, el("span", { className: "t", textContent: title }), el("span", { className: "s", textContent: sub })), el("span", { className: "chev", textContent: "›" }));
+          b.onclick = () => show(v);
+          return b;
+        };
+        const links = el("div", { id: "ps-links" }, card("ps-ios", T.iosT, T.iosS, "ios"), card("ps-android", T.androidT, T.androidS, "android"));
+        main.append(rows, links);
+      }
+
+      // 一句里的标记换成节点：「x」按钮名、{ADDR}、{KEY}
+      function rich(text) {
+        const s = status;
+        const out = [];
+        for (const part of text.split(/(「[^」]*」|\{ADDR\}|\{KEY\})/)) {
+          if (!part) continue;
+          if (part[0] === "「") out.push(el("span", { className: "act", textContent: part.slice(1, -1) }));
+          else if (part === "{ADDR}") out.push(el("code", { id: `ps-${view}-addr`, textContent: `${s.host}:${s.port}` }), copyBtn(`ps-${view}-addr-copy`, `${s.host}:${s.port}`));
+          else if (part === "{KEY}") out.push(el("code", { id: `ps-${view}-key`, textContent: s.key }), copyBtn(`ps-${view}-key-copy`, s.key));
+          else out.push(part);
+        }
+        return out;
+      }
+
+      // 「方法一：扫码」「方法二：链接」两张卡
+      const ways = (prefix, url, scanCap, linkCap) =>
+        el(
+          "div",
+          { className: "ways" },
+          el("div", { className: "way" }, el("h2", { textContent: T.scan }), qrSvg(`${prefix}-qr`, url), el("div", { className: "cap" }, ...rich(scanCap))),
+          el(
+            "div",
+            { className: "way" },
+            el("h2", { textContent: T.link }),
+            el("div", { id: `${prefix}-url`, className: "url", textContent: url }),
+            copyBtn(`${prefix}-copy`, url, T.copyLink),
+            el("div", { className: "cap", textContent: linkCap }),
+          ),
+        );
+      const list = (tag, items) =>
+        el(
+          tag,
+          {},
+          ...items.map((x) => {
+            const [first, ...more] = x.split("\n");
+            const lines = more.map((m) => (m[0] === "~" ? el("div", { className: "line note" }, ...rich(m.slice(1))) : el("div", { className: "line" }, ...rich(m))));
+            return el("li", {}, ...rich(first), ...lines);
+          }),
+        );
+
+      function renderIos() {
+        $("ps-sub").replaceChildren(
+          ways("ps-ios", SHORTCUT_LINK, T.iosScan, T.iosLink),
+          el("h2", { textContent: T.iosAfter }),
+          list("ol", IOS_AFTER),
+          el("h2", { textContent: T.use }),
+          list("ul", IOS_USE),
+        );
+      }
+
+      function renderAndroid() {
+        const s = status;
+        const sub = $("ps-sub");
+        if (!s.apk) sub.replaceChildren(el("p", { id: "ps-apk-none", className: "muted", textContent: T.noApk }));
+        else if (!s.ip) sub.replaceChildren(el("p", { id: "ps-apk-url", className: "muted", textContent: T.noNet }));
+        else
+          sub.replaceChildren(
+            ways("ps-apk", `http://${s.ip}:${s.port}/app`, T.apkScan, T.apkLink),
+            el("h2", { textContent: T.apkAfter }),
+            list("ol", APK_AFTER),
+            hint(T.wifi),
+          );
+      }
+
+      function render() {
+        if (!status) return;
+        const key = JSON.stringify([view, status]);
+        if (key === shown) return;
+        shown = key;
+        hideTip(); // 图标要重画了，挂在旧图标上的提示一起收
+        const sub = view !== "main";
+        $("ps-main").hidden = sub;
+        $("ps-sub").hidden = !sub;
+        $("ps-head").hidden = !sub;
+        if (!sub) renderMain();
+        else {
+          $("ps-title").textContent = view === "ios" ? T.iosTitle : T.androidTitle;
+          (view === "ios" ? renderIos : renderAndroid)();
+        }
+      }
+
+      function show(v) {
+        const from = view;
+        view = v;
+        render();
+        // 换视图后把焦点放到合适的地方，键盘继续能用
+        if (v === "main") $(from === "ios" ? "ps-ios" : "ps-android")?.focus();
+        else $("ps-back").focus();
+      }
+
+      $("ps-back").textContent = T.back;
+      $("ps-back").onclick = () => show("main");
+      // Esc：开着提示先收提示；步骤视图里先返回；主视图里照常交给宿主（关面板）
+      addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && tip) {
+          e.preventDefault();
+          hideTip();
+        } else if (e.key === "Escape" && view !== "main") {
+          e.preventDefault();
+          show("main");
+        }
+      });
+
+      let seq = 0;
+      let again = 0;
+      // retry：第几次重取。刚保存的设置还在生效中（pending，服务在后台重开）时过 300 毫秒再取，最多约 6 秒
+      async function refresh(retry = 0) {
+        clearTimeout(again);
+        const mine = ++seq;
+        const s = await helper.phoneStatus();
+        if (mine !== seq) return;
+        status = s;
+        render();
+        if (s.pending && retry < 20) again = setTimeout(() => refresh(retry + 1), 300);
+      }
+      helper.onEnter(() => refresh());
+      // 独立窗口里从设置窗口回来：重新取一次
+      addEventListener("focus", () => refresh());
+    </script>
+  </body>
+</html>

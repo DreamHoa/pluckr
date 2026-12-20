@@ -1,0 +1,277 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>翻译</title>
+    <!-- 颜色、字体、按钮和输入框的默认样子由本软件注入（--pk-* 变量，见 docs/plugin-format.md），深浅色跟着变 -->
+    <style>
+      /* 字号：--fs 是设置里的「字号」（默认 16，比基座默认的 14 大一号；app.js 设）。
+         标题、小字按它等比例算（16 时正好是 --pk-fs-display 24、--pk-fs-small 13） */
+      :root {
+        --fs: var(--pk-fs-subtitle);
+        --fs-word: calc(var(--fs) * 1.5);
+        --fs-small: calc(var(--fs) * 0.8125);
+      }
+      body {
+        font-size: var(--fs);
+        padding: 8px;
+        box-sizing: border-box;
+      }
+      /* 两种排法，app.js 按怎么打开的给 body 加：
+         fit = 自动运行区、查词典：内容多高插件区就多高（app.js 量了告诉基座），超过上限 body 停在上限、多的在 body 里滚动；
+         fill = 翻译页：插件区高度固定（plugin.json 的 height），输入框在上，结果占满剩下的地方、多了在结果区里滚动 */
+      body.fit {
+        max-height: 360px;
+        overflow-y: auto;
+      }
+      html:has(body.fill),
+      body.fill {
+        height: 100%;
+      }
+      body.fill {
+        display: flex;
+        flex-direction: column;
+      }
+      .fill #input {
+        flex: none;
+      }
+      .fill #results {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      .box {
+        position: relative;
+      }
+      textarea {
+        display: block;
+        width: 100%;
+        min-height: 64px;
+        resize: vertical;
+      }
+      /* 翻译页的输入框：高度固定（参考易翻翻译，约 6 行），底下留一行给字数 */
+      .fill textarea {
+        height: 180px;
+        padding-bottom: 24px;
+        resize: none;
+      }
+      /* 字数：输入框里的右下角，让开滚动条；垫一层输入框的底色，滚上来的字不和它叠在一起 */
+      #count {
+        position: absolute;
+        right: 12px;
+        bottom: 4px;
+        padding: 0 4px;
+        border-radius: var(--pk-radius-sm);
+        font-size: var(--fs-small);
+        color: var(--pk-text-muted);
+        background: var(--pk-input-bg);
+        pointer-events: none;
+      }
+      .fit #count {
+        display: none;
+      }
+      /* 「一次一家」的服务卡片：排成一排，选中的那家描蓝边 */
+      #tabs:not([hidden]) {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .fit #tabs {
+        display: none;
+      }
+      #tabs > button {
+        padding: 3px 12px;
+        font-size: var(--fs-small);
+        color: var(--pk-text-muted);
+        background: var(--pk-bg-soft);
+        border-color: transparent;
+      }
+      #tabs > button:hover {
+        background: var(--pk-hover);
+      }
+      #tabs > button.on {
+        color: var(--pk-accent-text);
+        background: var(--pk-bg);
+        border-color: var(--pk-accent);
+      }
+      .hint {
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+        margin: 4px 2px 0;
+      }
+      /* 输入框下面那一行：左边按键提示，右边「译成」哪种语言（翻译页才有） */
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .row label {
+        margin: 4px 0 0 auto;
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+      }
+      .row select {
+        margin-left: 4px;
+        padding: 1px 4px;
+        font-size: var(--fs-small);
+      }
+      .fit .row label {
+        display: none;
+      }
+      #results:not(:empty) {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      #input:not([hidden]) + #results:not(:empty) {
+        margin-top: 8px;
+      }
+      /* 词典、每家译文各一张卡片：细边 + 顶边高光（「晴空」，和面板一样） */
+      .block {
+        padding: 12px 14px;
+        border-radius: var(--pk-radius-md);
+        border: 1px solid var(--pk-card-edge);
+        background: var(--pk-bg-soft);
+        box-shadow: inset 0 1px 0 var(--pk-highlight);
+      }
+      .head {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+      }
+      /* 单词：Display 字体半粗、略收字距的大黑字（照 Raycast） */
+      .head b {
+        font: 600 var(--fs-word) / 1.25 "Segoe UI Variable Display", var(--pk-font);
+        letter-spacing: -0.3px;
+        color: var(--pk-text);
+      }
+      .head .name {
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+      }
+      /* 复制、发音这些小按钮：靠右，在标题行里上下居中（标题行其余是按文字基线对齐的）。
+         「一次一家」时放在卡片那一行的右边，不在译文上面另占一行 */
+      .actions {
+        display: flex;
+        gap: 4px;
+        align-self: center;
+        margin-left: auto;
+      }
+      .actions button {
+        padding: 0 9px;
+        border-radius: var(--pk-radius-pill);
+        font-size: var(--fs-small);
+        color: var(--pk-text-muted);
+        background: var(--pk-bg);
+        border-color: var(--pk-line);
+      }
+      .phonetic {
+        color: var(--pk-text-muted);
+      }
+      .note,
+      .forms,
+      .pending {
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+      }
+      /* 词形变化一组一组用间距隔开，放不下就换行 */
+      .forms {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 14px;
+      }
+      /* 能点的词（变形、近义词）：像链接 */
+      button.word {
+        padding: 0;
+        border: none;
+        border-radius: 0;
+        background: none;
+        font: inherit;
+        color: var(--pk-accent-text);
+        cursor: pointer;
+      }
+      button.word:hover {
+        text-decoration: underline;
+        background: none;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        margin-top: 4px;
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+      }
+      button.chip {
+        padding: 0 8px;
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius-pill);
+        background: var(--pk-bg);
+        font-size: var(--fs-small);
+        line-height: 18px;
+        color: var(--pk-accent-text);
+      }
+      button.chip:hover {
+        background: var(--pk-hover);
+      }
+      /* 拼写纠正：「拼写纠正 recieve → receive」，原词里错的字母红色 */
+      .fix {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 0 2px;
+        color: var(--pk-text-muted);
+        font-size: var(--fs-small);
+      }
+      .fix .typed,
+      .fix .fixed {
+        font-size: var(--fs);
+        color: var(--pk-text);
+      }
+      /* 纠正后的词：点一下就复制，悬停有底色 */
+      button.fixed {
+        padding: 0 4px;
+        border: none;
+        border-radius: var(--pk-radius-sm);
+        background: none;
+        font-weight: 600;
+      }
+      button.fixed:hover {
+        background: var(--pk-hover);
+      }
+      .fix .bad {
+        color: var(--pk-danger);
+        font-weight: 600;
+      }
+      .out {
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      .error {
+        color: var(--pk-danger);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="input" hidden>
+      <div class="box">
+        <textarea id="text"></textarea>
+        <span id="count"></span>
+      </div>
+      <div class="row">
+        <div class="hint" id="enter-hint"></div>
+        <label><span id="to-label"></span><select id="to"><option value=""></option></select></label>
+      </div>
+      <div id="tabs" hidden></div>
+    </div>
+    <div id="results"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

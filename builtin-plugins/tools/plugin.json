@@ -1,0 +1,15 @@
+{
+  "id": "tools",
+  "name": { "zh": "小工具", "en": "Tools" },
+  "version": "1.0.0",
+  "description": { "zh": "复制文件路径、打开链接和路径、启动记事本", "en": "Copy file paths, open links and paths, start Notepad" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "features": [
+    { "code": "copy-path", "explain": { "zh": "复制路径", "en": "Copy path" }, "mainHide": true, "cmds": [{ "type": "files", "label": { "zh": "复制路径", "en": "Copy path" } }] },
+    { "code": "copy-name", "explain": { "zh": "复制文件名", "en": "Copy name" }, "mainHide": true, "cmds": [{ "type": "files", "label": { "zh": "复制文件名", "en": "Copy name" } }] },
+    { "code": "notepad", "explain": { "zh": "记事本", "en": "Notepad" }, "mainHide": true, "cmds": ["记事本", "notepad"] },
+    {"code": "open-url", "explain": { "zh": "打开链接", "en": "Open link" }, "mainHide": true, "cmds": [{"type": "regex", "label": { "zh": "打开链接", "en": "Open link" }, "match": "^(?:https?://|www\\.)\\S+$"}]},
+    {"code": "open-path", "explain": { "zh": "打开路径", "en": "Open path" }, "mainHide": true, "cmds": [{"type": "regex", "label": { "zh": "打开路径", "en": "Open path" }, "match": "^\"?(?:[A-Za-z]:\\\\|\\\\\\\\[^\\\\/\\s]+\\\\)[^<>|?*\"\\r\\n]*\"?$"}]}
+  ]
+}

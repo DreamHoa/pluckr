@@ -1,0 +1,26 @@
+{
+  "id": "hello",
+  "name": { "zh": "Hello 测试插件", "en": "Hello test plugin" },
+  "version": "1.0.0",
+  "description": { "zh": "演示插件格式和常用宿主接口", "en": "Shows the plugin format and common host APIs" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "height": 360,
+  "features": [
+    { "code": "demo", "explain": "Hello 测试插件", "cmds": ["hello", "剪贴板"] },
+    {
+      "code": "echo",
+      "explain": "回显 hello: 后面的文字",
+      "cmds": [{ "type": "regex", "label": "Hello 回显", "match": "^hello:.+" }]
+    },
+    {
+      "code": "selected",
+      "explain": "显示选中的文字",
+      "cmds": [{ "type": "over", "label": "Hello 看选中文字", "maxLength": 200 }]
+    }
+  ],
+  "settings": [
+    { "key": "greeting", "label": "问候语" },
+    { "key": "token", "label": "测试密钥（随便填）", "type": "password" }
+  ]
+}

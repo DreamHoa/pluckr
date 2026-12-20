@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../plugins/translate/dict/": "builtin-plugins/translate/dict/",
+      "everything/everything.exe": "everything/everything.exe",
+      "everything/License.txt": "everything/License.txt"
+    }
+  }
+}

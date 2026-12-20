@@ -1,0 +1,357 @@
+/*
+ * 基座的样子：面板、设置窗口、插件页面共用这一份（插件页面由 src-tauri/src/protocol.rs 原样注入）。
+ * 1. 颜色、圆角、字体做成 --pk-* 变量，深浅两套；深浅跟着 prefers-color-scheme 走
+ *    （设置里固定浅色 / 深色时，Rust 用 set_theme 改的就是它，插件 iframe 一起变）。
+ *    只有声明了支持深色的页面（<meta name="color-scheme" content="light dark">）才换深色：
+ *    插件自己写死了深色文字的，深色模式下仍是浅色底，不会看不清。
+ * 2. 按钮、输入框等的默认样子放进 pk-base 层：页面自己写的任何样式（不在层里）都压过它，
+ *    所以插件不写样式也好看，写了就以插件的为准。
+ */
+:root {
+  --pk-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  /* 尺寸只在这里定，页面里用变量、不写死数字 */
+  /* 圆角：窗口等大块 / 嵌在窗口里的卡片、右键菜单 / 格子、列表行、输入框等控件 / 嵌在控件、菜单里的小块（外圆角减内边距）/ 两头全圆的胶囊和按钮 */
+  --pk-radius-lg: 16px;
+  --pk-radius-md: 12px;
+  --pk-radius: 10px;
+  --pk-radius-sm: 6px;
+  --pk-radius-pill: 999px;
+  /* 功能图标的形状：连续曲线的圆角方块（squircle，圆的程度介于 squircle 和 superellipse(1.5) 之间）。
+     插件图标、首字方块、「添加」格都由 src/FeatureIcon.svelte、面板按这两个值切，logo.svg 本身画成方块。圆角 50% 在下面的 @supports 里 */
+  --pk-icon-radius: 28%;
+  --pk-icon-corner: superellipse(1.75);
+  /* 字号：说明小字 / 次要文字 / 正文 / 小标题、大输入框 / 页面标题 / 大号结果 */
+  --pk-fs-caption: 12px;
+  --pk-fs-small: 13px;
+  --pk-fs-body: 14px;
+  --pk-fs-subtitle: 16px;
+  --pk-fs-title: 20px;
+  --pk-fs-display: 24px;
+  /* 阴影：贴在底上的卡片 / 浮在上面的（右键菜单、提示卡片） */
+  --pk-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --pk-shadow-popup: 0 6px 20px rgba(0, 0, 0, 0.16);
+  /* 面板窗口的投影：宿主的投影窗口照这个值画（src-tauri/src/shadow.rs，改这里要一起改），网页里不画 */
+  --pk-shadow-window: 0 18px 44px rgba(15, 35, 80, 0.14), 0 2px 8px rgba(15, 35, 80, 0.06);
+  /* 功能图标（38 的圆角方块）的投影，用在 filter: drop-shadow 里，跟着图标形状走 */
+  --pk-shadow-icon: 0 4px 10px rgba(15, 23, 42, 0.12);
+  /* 动画时长（悬停变色、开关滑动） */
+  --pk-duration: 0.15s;
+  /* 底色：面板和插件页面 / 浅色块（结果区、输入框底）/ 设置窗口的大底 */
+  --pk-bg: #fbfcff;
+  --pk-bg-soft: #f2f6fd;
+  --pk-bg-sunken: #eef2f9;
+  /* 面板的底：带一点冷蓝的渐变，加顶边 1px 高光（inset 0 1px 0 var(--pk-highlight)），「晴空」的玻璃感就靠这两样 */
+  --pk-panel-bg: linear-gradient(170deg, #ffffff, #f5f8ff);
+  --pk-highlight: #ffffff;
+  --pk-text: #0f172a;
+  --pk-text-muted: #5b6b82;
+  --pk-line: #e6ecf5;
+  /* 鼠标移上 / 列表里键盘选中 */
+  --pk-hover: #eaf2ff;
+  /* 图标格里选中的那一格：渐变底 + 蓝边 + 淡蓝投影 + 蓝字，像浮起来一点 */
+  --pk-selected-bg: linear-gradient(180deg, #f0f6ff, #dceaff);
+  --pk-selected-edge: rgba(37, 99, 235, 0.38);
+  --pk-selected-shadow: 0 4px 12px rgba(37, 99, 235, 0.13);
+  --pk-selected-text: #1d4ed8;
+  /* 嵌在面板里的卡片（词典释义）的细边 */
+  --pk-card-edge: rgba(37, 99, 235, 0.1);
+  --pk-accent: #2563eb;
+  /* 蓝色的字（链接、选中项）；深色下要更亮才看得清 */
+  --pk-accent-text: #1d4ed8;
+  --pk-on-accent: #ffffff;
+  --pk-danger: #e5484d;
+  --pk-success: #2f9e6b;
+  /* 警告（确认气泡的「!」图标，照 Ant Design 的警告色） */
+  --pk-warning: #faad14;
+  /* 警告色的细线图标（手机互传「密钥」后的 ⚠）：细线用 --pk-warning 在浅底上太淡，深一档（Ant Design 的 gold-7） */
+  --pk-warning-text: #d48806;
+  --pk-input-bg: #ffffff;
+  --pk-input-border: #d6dfec;
+  /* 面板、设置窗口的细边框（窗口是透明的，圆角和边框由网页画；面板的投影由宿主另画，见 --pk-shadow-window） */
+  --pk-edge: rgba(15, 35, 80, 0.1);
+}
+/* 认 corner-shape 的 WebView2（139 起）才用 50% 的连续曲线；旧的只有普通圆角，50% 会变成正圆，退回上面的 28% */
+@supports (corner-shape: squircle) {
+  :root {
+    --pk-icon-radius: 50%;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:has(meta[name="color-scheme"][content~="dark"]) {
+    --pk-bg: #141b2b;
+    --pk-bg-soft: #1b2436;
+    --pk-bg-sunken: #0e1420;
+    --pk-panel-bg: linear-gradient(170deg, #172034, #121a29);
+    --pk-highlight: rgba(255, 255, 255, 0.08);
+    --pk-shadow-window: 0 24px 56px rgba(0, 0, 0, 0.5);
+    --pk-shadow-icon: 0 6px 14px rgba(0, 0, 0, 0.45);
+    --pk-text: #e8eefb;
+    --pk-text-muted: #94a3b8;
+    --pk-line: #232d42;
+    --pk-hover: rgba(59, 130, 246, 0.18);
+    --pk-selected-bg: rgba(59, 130, 246, 0.18);
+    --pk-selected-edge: rgba(96, 165, 250, 0.5);
+    --pk-selected-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+    --pk-selected-text: #bcd7ff;
+    --pk-card-edge: rgba(96, 165, 250, 0.14);
+    --pk-accent: #60a5fa;
+    --pk-accent-text: #7cb6ff;
+    /* 深色的强调色是浅蓝，上面的字用深色（照 Windows 11 深色模式的强调色按钮；白字对比度只有约 2.5:1） */
+    --pk-on-accent: #0f172a;
+    --pk-danger: #ff6b6b;
+    --pk-success: #4cc38a;
+    --pk-warning: #ffc53d;
+    --pk-warning-text: #ffc53d;
+    --pk-input-bg: #1b2436;
+    --pk-input-border: #2c3850;
+    --pk-edge: rgba(148, 180, 255, 0.14);
+  }
+}
+
+@layer pk-base {
+  html {
+    font: var(--pk-fs-body) / 1.5 var(--pk-font);
+    color: var(--pk-text);
+    background: var(--pk-bg);
+  }
+  body {
+    margin: 0;
+  }
+  button {
+    font: inherit;
+    color: var(--pk-text);
+    background: var(--pk-bg);
+    border: 1px solid var(--pk-input-border);
+    border-radius: var(--pk-radius-pill);
+    padding: 4px 12px;
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--pk-hover);
+  }
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+  textarea,
+  select {
+    font: inherit;
+    color: var(--pk-text);
+    background: var(--pk-input-bg);
+    border: 1px solid var(--pk-input-border);
+    border-radius: var(--pk-radius);
+    padding: 5px 10px;
+    box-sizing: border-box;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
+    outline-offset: 0;
+    border-color: var(--pk-accent);
+  }
+  /* 提示文字往右让 4px：空框获得焦点时光标画在文字起点右边约 1px、本身 1px 宽，正好贴住第一个字。
+     2px 时在 125% 缩放下只剩约 1 个屏幕像素的缝，看着还是贴着；光标和打出来的字位置不变 */
+  input::placeholder,
+  textarea::placeholder {
+    padding-left: 4px;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--pk-accent);
+  }
+  a {
+    color: var(--pk-accent-text);
+  }
+  /* 勾选框画成开关：<input type="checkbox" class="switch">（基座页面和插件页面共用，见 docs/plugin-format.md） */
+  input.switch {
+    appearance: none;
+    margin: 0;
+    width: 38px;
+    height: 22px;
+    flex: none;
+    border-radius: var(--pk-radius-pill);
+    background: var(--pk-input-border);
+    position: relative;
+    cursor: pointer;
+    transition: background var(--pk-duration);
+  }
+
+  input.switch::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    transition: transform var(--pk-duration);
+  }
+
+  input.switch:checked {
+    background: var(--pk-accent);
+  }
+
+  input.switch:checked::before {
+    transform: translateX(16px);
+  }
+
+  input.switch:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--pk-accent) 30%, transparent);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--pk-text-muted) 45%, transparent) transparent;
+  }
+  /* 本软件自己的页面（<html class="pk-app">，插件页面不算）：像软件不像网页——界面上的字拖不选；
+     输入框和标了 selectable 的内容照常能选 */
+  .pk-app {
+    user-select: none;
+  }
+  .pk-app :is(input, textarea, [contenteditable], .selectable) {
+    user-select: text;
+  }
+}
+
+/* 浮在页面上、小箭头指着某个控件的卡片（src/popup.js）：「了解更多」的说明卡片、确认气泡共用。
+   不放进 pk-base 层：插件页面自己的 button 等样式压不过它，基座页面和插件页面里一个样子。
+   position: fixed，位置由脚本算（上下、左右都不出窗口）；--arrow = 小箭头离卡片左边多远；.above = 卡片在控件上面 */
+.pk-pop {
+  position: fixed;
+  z-index: 10000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: var(--pk-radius);
+  background: var(--pk-bg);
+  color: var(--pk-text);
+  border: 1px solid var(--pk-line);
+  box-shadow: var(--pk-shadow-popup);
+  font: var(--pk-fs-small) / 1.5 var(--pk-font);
+  text-align: left;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  outline: none;
+  /* 出现时从控件那边淡入（照 WinUI Flyout、Ant Design 的弹出动画）；收起不放动画 */
+  animation: pk-pop-in var(--pk-duration) ease-out;
+}
+.pk-pop.above {
+  --pk-pop-from: 4px;
+}
+@keyframes pk-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--pk-pop-from, -4px));
+  }
+}
+.pk-pop::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--arrow) - 5px);
+  top: -6px;
+  width: 9px;
+  height: 9px;
+  background: var(--pk-bg);
+  border-top: 1px solid var(--pk-line);
+  border-left: 1px solid var(--pk-line);
+  transform: rotate(45deg);
+}
+.pk-pop.above::before {
+  top: auto;
+  bottom: -6px;
+  transform: rotate(225deg);
+}
+
+/* 确认气泡（src/popup.js 的 confirmPopup，插件里是 helper.confirm）：照 Ant Design Popconfirm——
+   左边警告图标，右边一句问话（加粗）和一句补充；下面一排小按钮靠右，「取消」在最左，执行的按钮是蓝色（删除、清空这类是红色） */
+.pk-confirm {
+  min-width: 200px;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 12px;
+  white-space: normal;
+}
+.pk-confirm .pk-confirm-body {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.pk-confirm .pk-confirm-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: var(--pk-warning);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.pk-confirm .pk-confirm-title {
+  font-size: var(--pk-fs-body);
+  font-weight: 600;
+}
+.pk-confirm .pk-confirm-desc {
+  margin-top: 2px;
+  color: var(--pk-text-muted);
+}
+.pk-confirm .pk-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pk-confirm .pk-confirm-actions button {
+  margin: 0;
+  padding: 2px 10px;
+  font: var(--pk-fs-small) / 1.5 var(--pk-font);
+  color: var(--pk-text);
+  background: var(--pk-bg);
+  border: 1px solid var(--pk-input-border);
+  border-radius: var(--pk-radius-pill);
+  cursor: pointer;
+}
+.pk-confirm .pk-confirm-actions button:hover {
+  background: var(--pk-hover);
+}
+.pk-confirm .pk-confirm-actions button:is(.primary, .danger) {
+  color: var(--pk-on-accent);
+  background: var(--pk-accent);
+  border-color: var(--pk-accent);
+}
+.pk-confirm .pk-confirm-actions button.danger {
+  background: var(--pk-danger);
+  border-color: var(--pk-danger);
+}
+.pk-confirm .pk-confirm-actions button:is(.primary, .danger):hover {
+  filter: brightness(1.08);
+}
+.pk-confirm .pk-confirm-actions button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
+  outline-offset: 1px;
+}
+
+/* Windows 关掉了「动画效果」时，插件页面里的卡片也不放动画（本软件自己的页面见下一条） */
+@media (prefers-reduced-motion: reduce) {
+  .pk-pop {
+    animation: none;
+  }
+}
+
+/* Windows 关掉了「动画效果」（设置 → 辅助功能 → 视觉效果）时，本软件的页面不放动画 */
+@media (prefers-reduced-motion: reduce) {
+  .pk-app *,
+  .pk-app *::before,
+  .pk-app *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

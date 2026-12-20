@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 配色：M3 中性灰，只在按钮和选中处用蓝（固定颜色、不跟随壁纸）。深色在 values-night -->
+<resources>
+    <color name="launcher_bg">#3B6696</color>
+    <color name="bg">#FFFFFF</color>
+    <!-- 灰色块：功能按钮、输入框、列表图标底 -->
+    <color name="surface">#F1F3F4</color>
+    <!-- 电脑卡片 -->
+    <color name="hero">#ECEEF0</color>
+    <!-- 卡片、按钮里的小圆底 -->
+    <color name="icon_bg">#FFFFFF</color>
+    <color name="primary">#3B6696</color>
+    <color name="on_primary">#FFFFFF</color>
+    <!-- 「发送剪贴板」那一块 -->
+    <color name="main_tile">#E1E7EF</color>
+    <color name="on_main_tile">#1F2A37</color>
+    <color name="text">#1F1F1F</color>
+    <color name="text_variant">#5F6368</color>
+    <color name="ok">#2E6B45</color>
+    <color name="dot_ok">#3C8C5A</color>
+    <color name="error">#B3261E</color>
+    <color name="sheet">#FFFFFF</color>
+    <color name="ripple">#1F1F1F1F</color>
+</resources>

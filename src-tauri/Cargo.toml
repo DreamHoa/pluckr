@@ -1,0 +1,85 @@
+[package]
+name = "pluckr"
+# 软件的版本以 package.json 为准（tauri.conf.json 指向它），这里只是 Rust 包自己的版本，升级时跟着改
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[lib]
+name = "pluckr_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "=2.4.1"
+tauri-plugin-clipboard-manager = "=2.5.0"
+tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-window-state = "=2.5.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+# 依赖树里本来就有同一版本
+regex = "=1.13.1"
+# 只开 deflate；解压用依赖树里已有的 flate2
+zip = { version = "=9.4.1", default-features = false, features = ["deflate-flate2"] }
+tauri-plugin-single-instance = "=2.5.5"
+# 依赖树里本来就有同一版本（Tauri 的 url 在用）：plugin:// 地址的百分号解码
+percent-encoding = "=2.3.2"
+# 依赖树里本来就有同一版本（wry 在用）：helper.fetch 的二进制内容在 Rust 和网页之间用 base64 传
+base64 = "=0.23.1"
+# 搜本机应用时认拼音全拼和首字母（apps.rs）。只开不带声调、多音字两项；没有别的依赖
+pinyin = { version = "=0.11.0", default-features = false, features = ["plain", "heteronym"] }
+
+# 正式包（main）：运行速度优先，LTO 顺带减小体积。测试用的包可以用环境变量关掉 LTO、多核编译（CARGO_PROFILE_RELEASE_LTO、CARGO_PROFILE_RELEASE_CODEGEN_UNITS）
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# 和 Tauri 自己用的是同一个版本，不会多装一套
+[target.'cfg(windows)'.dependencies]
+# 删插件时按源清它的浏览器存储（lib.rs 的 clear_plugin_storage）要直接调 WebView2
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  # 关掉面板的系统打开 / 关闭动画，和投影窗口同步（shadow.rs）
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  # 本机应用的图标编成 PNG（apps.rs）
+  "Win32_Graphics_Imaging",
+  # 手机互传：电脑名宣告（mdns.rs）
+  "Win32_NetworkManagement_Dns",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  # 文件搜索：查 Everything 服务装没装、在不在运行（everything.rs）
+  "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  # helper.files 的「在文件资源管理器中显示」（ILCreateFromPathW）
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+  # 手机互传：收到文字、文件时弹系统通知（toast.rs）
+  "Data_Xml_Dom",
+  "UI_Notifications",
+] }

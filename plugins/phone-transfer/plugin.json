@@ -1,0 +1,99 @@
+{
+  "id": "phone-transfer",
+  "name": {
+    "zh": "手机互传",
+    "en": "Phone transfer"
+  },
+  "version": "1.0.0",
+  "description": {
+    "zh": "在手机和电脑之间传送文字、文件和图片",
+    "en": "Send text, files and images between phone and PC"
+  },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "width": 680,
+  "height": 480,
+  "features": [
+    {
+      "code": "open",
+      "explain": {
+        "zh": "手机互传",
+        "en": "Phone transfer"
+      },
+      "cmds": ["手机互传", "手机", "互传", "phone"]
+    }
+  ],
+  "settings": [
+    {
+      "key": "name",
+      "label": {
+        "zh": "设备名",
+        "en": "Device name"
+      },
+      "type": "text",
+      "placeholder": {
+        "zh": "留空使用电脑名",
+        "en": "Leave empty to use the PC name"
+      },
+      "description": {
+        "zh": "手机上显示的电脑名称，也是 设备名.local 地址",
+        "en": "The PC name shown on the phone, also the name.local address"
+      },
+      "help": {
+        "zh": "仅支持英文字母、数字和连字符（-）。留空或含其他字符时使用电脑名；电脑名含中文等字符时使用 pluckr。",
+        "en": "Only English letters, digits and hyphens (-). When empty or invalid, the PC name is used; if the PC name has other characters, pluckr is used."
+      }
+    },
+    {
+      "key": "port",
+      "label": {
+        "zh": "端口",
+        "en": "Port"
+      },
+      "type": "number",
+      "min": 1024,
+      "max": 65535,
+      "default": 53320,
+      "description": {
+        "zh": "被其他应用占用时更换",
+        "en": "Change if another app uses it"
+      }
+    },
+    {
+      "key": "key",
+      "label": {
+        "zh": "密钥",
+        "en": "Key"
+      },
+      "type": "password",
+      "placeholder": {
+        "zh": "启用时自动生成",
+        "en": "Generated when turned on"
+      },
+      "description": {
+        "zh": "手机连接电脑时输入",
+        "en": "Enter it on the phone to connect"
+      },
+      "help": {
+        "zh": "启用本插件后，电脑在局域网中监听上方端口。手机须提供正确密钥才能发送文字和文件，或读取电脑剪贴板内容，密钥错误的请求一律拒绝。密钥以明文传输，建议仅在专用网络中使用；如怀疑密钥泄露，清空密钥并保存，将生成新密钥。在插件列表中停用本插件将停止监听。安装程序已为专用网络添加防火墙规则；如 Windows 仍有提示，请允许专用网络访问。",
+        "en": "While this plugin is on, the PC listens on the port above on the local network. A phone must send the key before it can send text and files or read the PC clipboard. Requests with a wrong key are rejected. The key is sent in plain text, so use it only on private networks; if the key may have leaked, clear it and save to generate a new one. Turning the plugin off in the plugin list stops listening. Setup adds a firewall rule for private networks; if Windows still asks, allow access on private networks."
+      }
+    },
+    {
+      "key": "saveDir",
+      "label": {
+        "zh": "文件保存到",
+        "en": "Save files to"
+      },
+      "type": "folder",
+      "placeholder": {
+        "zh": "留空保存到「下载」文件夹",
+        "en": "Leave empty to use the Downloads folder"
+      },
+      "description": {
+        "zh": "接收手机文件的保存位置",
+        "en": "The folder for files sent from the phone"
+      }
+    }
+  ]
+}

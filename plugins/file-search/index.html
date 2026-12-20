@@ -1,0 +1,541 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>文件搜索</title>
+    <!-- 文件搜索：
+         搜索框 + 排序下拉框，一排类型标签（照 Everything 的筛选器），两行一条（文件名 / 完整路径，右侧日期和大小），底部个数和快捷键提示。
+         结果由宿主后台的 Everything 给（helper.fileSearch，src-tauri/src/everything.rs）；打的字原样交给 Everything，它的语法都能用。
+         打开、以管理员身份运行、打开文件所在的位置、复制路径：Enter / Ctrl+Shift+Enter / Ctrl+Shift+E / Ctrl+Shift+C（照 PowerToys Run、
+         Windows 11 资源管理器的「复制为路径」），右键菜单、菜单键、Shift+F10 也行；做完收起面板（照 PowerToys Run）。 -->
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+      .top {
+        display: flex;
+        gap: 8px;
+        padding: 10px 12px 0;
+      }
+      #fs-query {
+        flex: 1;
+        min-width: 0;
+      }
+      .chips {
+        display: flex;
+        gap: 6px;
+        padding: 8px 12px 6px;
+        overflow: hidden;
+      }
+      .chip {
+        flex: none;
+        font-size: var(--pk-fs-small);
+        padding: 2px 10px;
+        border: none;
+        border-radius: var(--pk-radius-pill);
+        background: var(--pk-bg-soft);
+      }
+      .chip[aria-pressed="true"] {
+        background: var(--pk-accent);
+        color: var(--pk-on-accent);
+      }
+      #fs-list {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        margin: 0;
+        padding: 0 8px 4px;
+        list-style: none;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        height: 46px;
+        padding: 0 8px;
+        border-radius: var(--pk-radius);
+      }
+      .row.active {
+        background: var(--pk-hover);
+      }
+      .row img {
+        flex: none;
+        width: 32px;
+        height: 32px;
+        object-fit: contain;
+      }
+      .row .txt {
+        flex: 1;
+        min-width: 0;
+      }
+      .name,
+      .path {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .name mark {
+        background: none;
+        color: var(--pk-accent-text);
+        font-weight: 600;
+      }
+      .path,
+      .meta {
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      .meta {
+        flex: none;
+        width: 120px;
+        text-align: right;
+        line-height: 1.4;
+        font-variant-numeric: tabular-nums;
+      }
+      .state {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 0 24px;
+        text-align: center;
+        color: var(--pk-text-muted);
+      }
+      .bar {
+        display: flex;
+        gap: 12px;
+        border-top: 1px solid var(--pk-line);
+        padding: 4px 14px;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #fs-count {
+        flex: 1;
+      }
+      #fs-error {
+        flex: 1;
+        color: var(--pk-danger);
+      }
+      .menu {
+        position: fixed;
+        z-index: 10;
+        min-width: 200px;
+        padding: 4px;
+        background: var(--pk-bg);
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius);
+        box-shadow: var(--pk-shadow-popup);
+      }
+      .menu button {
+        display: flex;
+        width: 100%;
+        gap: 16px;
+        border: none;
+        border-radius: var(--pk-radius-sm);
+        padding: 5px 10px;
+        text-align: left;
+        background: none;
+      }
+      .menu button:hover,
+      .menu button.sel {
+        background: var(--pk-hover);
+      }
+      .menu .keys {
+        margin-left: auto;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <input id="fs-query" type="text" spellcheck="false" autocomplete="off" />
+      <select id="fs-sort"></select>
+    </div>
+    <div class="chips" id="fs-types"></div>
+    <ul id="fs-list" hidden></ul>
+    <div class="state" id="fs-state">
+      <span id="fs-state-text"></span>
+      <button id="fs-repair" hidden></button>
+    </div>
+    <div class="bar">
+      <span id="fs-count" role="status"></span>
+      <span id="fs-error" hidden></span>
+      <span id="fs-hint"></span>
+    </div>
+    <div class="menu" id="fs-menu" role="menu" hidden></div>
+    <script>
+      const zh = helper.lang === "zh";
+      const L = (a, b) => (zh ? a : b);
+      const $ = (id) => document.getElementById(id);
+      const [input, sortSel, typesEl, list, stateEl, stateText, repairBtn, countEl, errorEl, menuEl] = [
+        "fs-query", "fs-sort", "fs-types", "fs-list", "fs-state", "fs-state-text", "fs-repair", "fs-count", "fs-error", "fs-menu",
+      ].map($);
+
+      // 类型标签照 Everything 的筛选器（宿主换成 folder: doc: … 交给 Everything，见 everything.rs 的 build_query）
+      const KINDS = [
+        ["all", "全部", "All"],
+        ["folder", "文件夹", "Folder"],
+        ["doc", "文档", "Document"],
+        ["pic", "图片", "Picture"],
+        ["audio", "音频", "Audio"],
+        ["video", "视频", "Video"],
+        ["zip", "压缩文件", "Compressed"],
+        ["exe", "程序", "Executable"],
+      ];
+      const SORTS = [
+        ["modified", "修改时间", "Date modified"],
+        ["name", "名称", "Name"],
+        ["size", "大小", "Size"],
+      ];
+      // 对一个文件能做的（runnable 的才有「以管理员身份运行」）
+      const WAYS = {
+        open: [L("打开", "Open"), "Enter"],
+        admin: [L("以管理员身份运行", "Run as administrator"), "Ctrl+Shift+Enter"],
+        locate: [L("打开文件所在的位置", "Open file location"), "Ctrl+Shift+E"],
+        copy: [L("复制路径", "Copy path"), "Ctrl+Shift+C"],
+      };
+      const waysOf = (item) => ["open", ...(item.runnable ? ["admin"] : []), "locate", "copy"];
+
+      let kind = "all";
+      let sort = "modified";
+      let items = [];
+      let total = 0;
+      let sel = -1;
+      let seq = 0;
+      let timer, retry;
+      let menu = null; // { item, sel }
+
+      input.placeholder = L("搜索文件和文件夹", "Search files and folders");
+      $("fs-hint").textContent = L("Enter 打开，Ctrl+Shift+E 打开文件所在的位置，右键查看更多", "Enter to open, Ctrl+Shift+E to open file location, right-click for more");
+      for (const [v, zhName, enName] of SORTS) sortSel.add(new Option(L(zhName, enName), v));
+      for (const [v, zhName, enName] of KINDS) {
+        const b = document.createElement("button");
+        b.className = "chip";
+        b.id = `fs-type-${v}`;
+        b.textContent = L(zhName, enName);
+        b.onclick = () => {
+          kind = v;
+          renderChips();
+          run();
+          input.focus();
+        };
+        typesEl.append(b);
+      }
+      const renderChips = () => typesEl.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.id === `fs-type-${kind}`)));
+      renderChips();
+
+      // ───── 显示 ─────
+
+      // Everything 的高亮：命中的部分用 * 包起来，名字里本来的 * 写成 **
+      function highlighted(text) {
+        const out = document.createDocumentFragment();
+        let on = false;
+        let buf = "";
+        const flush = () => {
+          if (!buf) return;
+          if (on) {
+            const m = document.createElement("mark");
+            m.textContent = buf;
+            out.append(m);
+          } else out.append(buf);
+          buf = "";
+        };
+        for (let i = 0; i < text.length; i++) {
+          if (text[i] !== "*") buf += text[i];
+          else if (text[i + 1] === "*") (buf += "*"), i++;
+          else flush(), (on = !on);
+        }
+        flush();
+        return out;
+      }
+
+      const fmtSize = (n) => {
+        if (n == null) return "";
+        if (n < 1024) return `${n} B`;
+        const units = ["KB", "MB", "GB", "TB"];
+        let v = n / 1024;
+        let u = 0;
+        while (v >= 1024 && u < units.length - 1) (v /= 1024), u++;
+        return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[u]}`;
+      };
+      const locale = zh ? "zh-CN" : "en-US";
+      const fmtDate = (ms) => (ms == null ? "" : new Date(ms).toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" }));
+      const fmtFull = (ms) => (ms == null ? "" : new Date(ms).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }));
+
+      // 中间的提示（没打字、加载中、没结果、服务没装 / 没在运行）：text 为空 = 显示列表。
+      // fix = 按钮：install「安装」（安装时没勾文件搜索）/ repair「修复」（装了但没在运行）
+      const FIX = { install: [L("安装", "Install"), L("正在安装…", "Installing…")], repair: [L("修复", "Repair"), L("正在修复…", "Repairing…")] };
+      let fix = null;
+      function showState(text, kind = null) {
+        stateEl.hidden = !text;
+        list.hidden = !!text;
+        stateText.textContent = text ?? "";
+        fix = kind;
+        repairBtn.hidden = !kind;
+        if (kind) repairBtn.textContent = FIX[kind][0];
+      }
+
+      function showError(msg) {
+        errorEl.hidden = !msg;
+        errorEl.textContent = msg ?? "";
+        countEl.hidden = !!msg;
+      }
+
+      function render(status) {
+        closeMenu();
+        showError(null);
+        countEl.textContent = "";
+        if (status === "notInstalled") return showState(L("文件搜索未安装", "File search isn't installed"), "install");
+        if (status === "noService") return showState(L("文件搜索服务未运行，无法搜索文件", "The file search service isn't running, so files can't be searched"), "repair");
+        if (status === "failed") return showState(L("文件搜索引擎无法启动", "The file search engine couldn't start"));
+        if (status === "starting" || status === "indexing") return showState(L("正在建立索引…", "Building the index…"));
+        if (!input.value.trim() && kind === "all") return showState(L("输入名称搜索本机的文件和文件夹", "Type a name to search files and folders on this PC"));
+        if (!items.length) return showState(L("未找到匹配的文件", "No matching files"));
+        showState(null);
+        countEl.textContent = L(`${total} 个`, total === 1 ? "1 item" : `${total} items`);
+        list.replaceChildren(...items.map(rowOf));
+        list.scrollTop = 0;
+        select(sel, true);
+      }
+
+      function rowOf(item, i) {
+        const li = document.createElement("li");
+        li.className = "row";
+        li.dataset.i = i;
+        li.title = `${item.path}${item.modified != null ? "\n" + L("修改时间：", "Date modified: ") + fmtFull(item.modified) : ""}`;
+        const img = document.createElement("img");
+        img.alt = "";
+        img.loading = "lazy";
+        img.src = helper.fileSearch.iconUrl(item.path);
+        img.onerror = () => (img.style.visibility = "hidden");
+        const txt = document.createElement("div");
+        txt.className = "txt";
+        const name = document.createElement("div");
+        name.className = "name";
+        name.append(highlighted(item.highlight || item.name));
+        const path = document.createElement("div");
+        path.className = "path";
+        path.textContent = item.dir;
+        txt.append(name, path);
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.append(fmtDate(item.modified), document.createElement("br"), fmtSize(item.size));
+        li.append(img, txt, meta);
+        li.onmousemove = () => select(i, false);
+        li.onclick = () => act(item, "open");
+        li.oncontextmenu = (e) => {
+          e.preventDefault();
+          select(i, false);
+          openMenu(item, e.clientX, e.clientY);
+        };
+        return li;
+      }
+
+      function select(i, scroll) {
+        sel = i;
+        list.querySelectorAll(".row").forEach((r) => r.classList.toggle("active", Number(r.dataset.i) === i));
+        if (scroll) list.querySelector(".row.active")?.scrollIntoView({ block: "nearest" });
+      }
+
+      // ───── 搜索 ─────
+
+      // 打字停 60 毫秒再查；回来的结果（含没打字时的状态）不是最新一次请求的就丢掉。还没准备好（刚启动、正在建索引）隔半秒再查。
+      // items 是哪次请求的（itemsFor）：输入、类型、排序变了、新结果还没回来时，Enter 记下、等新结果回来再打开第一个，
+      // 别的操作（以管理员身份运行、打开所在位置、复制路径、菜单）不作用在旧结果上
+      const want = () => `${kind}|${sort}|${input.value}`;
+      let itemsFor = null;
+      let enterQueued = false;
+      let loading = false;
+      function schedule() {
+        clearTimeout(timer);
+        timer = setTimeout(run, 60);
+      }
+      async function run() {
+        clearTimeout(retry);
+        const my = ++seq;
+        const key = want();
+        let r;
+        try {
+          if (!input.value.trim() && kind === "all") r = { status: await helper.fileSearch.status(), items: [], total: 0 };
+          else r = await helper.fileSearch.search({ query: input.value, type: kind, sort });
+        } catch (e) {
+          if (my !== seq) return;
+          items = [];
+          itemsFor = key;
+          render("ready");
+          return showError(e.message);
+        }
+        if (my !== seq) return;
+        items = r.items;
+        total = r.total;
+        itemsFor = key;
+        sel = items.length ? 0 : -1;
+        render(r.status);
+        if (r.status === "starting" || r.status === "indexing") retry = setTimeout(run, 500);
+        if (enterQueued) {
+          enterQueued = false;
+          if (items[0]) act(items[0], "open");
+        }
+      }
+      // 滚到底接着要下一页（一次 200 条，宿主的 PAGE_MAX），直到全部（照 Everything 的长列表）
+      async function loadMore() {
+        if (loading || itemsFor !== want() || items.length >= total) return;
+        loading = true;
+        const my = seq;
+        try {
+          const r = await helper.fileSearch.search({ query: input.value, type: kind, sort, offset: items.length });
+          if (my !== seq || !r.items.length) return;
+          const from = items.length;
+          items = items.concat(r.items);
+          total = r.total;
+          list.append(...r.items.map((item, k) => rowOf(item, from + k)));
+        } catch (e) {
+          showError(e.message);
+        } finally {
+          loading = false;
+        }
+      }
+      list.addEventListener("scroll", () => {
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 300) loadMore();
+      });
+
+      input.addEventListener("input", schedule);
+      sortSel.addEventListener("change", () => {
+        sort = sortSel.value;
+        helper.db.set("sort", sort);
+        run();
+        input.focus();
+      });
+      repairBtn.addEventListener("click", async () => {
+        const kind = fix;
+        repairBtn.disabled = true;
+        repairBtn.textContent = FIX[kind][1];
+        try {
+          await helper.fileSearch.repair();
+          await run();
+        } catch (e) {
+          showError(e.message);
+          repairBtn.textContent = FIX[kind][0];
+        } finally {
+          repairBtn.disabled = false;
+        }
+      });
+
+      // ───── 打开 ─────
+
+      async function act(item, how) {
+        closeMenu();
+        if (!waysOf(item).includes(how)) return;
+        try {
+          if (how === "copy") await helper.copyText(item.path);
+          else await helper.fileSearch.open(item.path, how);
+          await helper.hideMainWindow();
+        } catch (e) {
+          showError(e.message);
+        }
+      }
+
+      function openMenu(item, x, y) {
+        menu = { item, sel: -1 };
+        menuEl.replaceChildren(
+          ...waysOf(item).map((how) => {
+            const b = document.createElement("button");
+            b.id = `fs-menu-${how}`;
+            b.setAttribute("role", "menuitem");
+            const label = document.createElement("span");
+            label.textContent = WAYS[how][0];
+            const keys = document.createElement("span");
+            keys.className = "keys";
+            keys.textContent = WAYS[how][1];
+            b.append(label, keys);
+            b.onclick = (e) => {
+              e.stopPropagation();
+              act(item, how);
+            };
+            return b;
+          }),
+        );
+        menuEl.hidden = false;
+        // 靠右、靠下放不下就往回挪
+        menuEl.style.left = `${Math.max(4, Math.min(x, innerWidth - menuEl.offsetWidth - 4))}px`;
+        menuEl.style.top = `${Math.max(4, Math.min(y, innerHeight - menuEl.offsetHeight - 4))}px`;
+      }
+      function closeMenu() {
+        menu = null;
+        menuEl.hidden = true;
+      }
+      addEventListener("click", (e) => !menuEl.contains(e.target) && closeMenu());
+      addEventListener("blur", closeMenu);
+
+      addEventListener("keydown", (e) => {
+        if (e.isComposing) return;
+        const buttons = [...menuEl.querySelectorAll("button")];
+        // 菜单开着：↑↓ 选、Enter 执行、Esc 只关菜单（不让面板退回上一页）
+        if (menu) {
+          if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(e.key)) e.preventDefault();
+          if (e.key === "Escape") closeMenu();
+          else if (e.key === "ArrowDown") menu.sel = (menu.sel + 1) % buttons.length;
+          else if (e.key === "ArrowUp") menu.sel = menu.sel <= 0 ? buttons.length - 1 : menu.sel - 1;
+          else if (e.key === "Enter") buttons[menu.sel]?.click();
+          buttons.forEach((b, i) => b.classList.toggle("sel", i === menu?.sel));
+          return;
+        }
+        // 结果还是上一次请求的（见 run）：Enter 记下，等新结果；别的操作不作用在旧结果上
+        if (itemsFor !== want()) {
+          const plainEnter = e.key === "Enter" && !e.ctrlKey && !e.shiftKey && !e.altKey && e.target.tagName !== "BUTTON";
+          if (plainEnter || (e.ctrlKey && e.shiftKey) || e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            e.preventDefault();
+            if (plainEnter) enterQueued = true;
+            return;
+          }
+        }
+        const item = items[sel];
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          if (items.length) select(Math.min(Math.max(sel + (e.key === "ArrowDown" ? 1 : -1), 0), items.length - 1), true);
+        } else if (e.key === "Enter" && e.ctrlKey && e.shiftKey && item) {
+          e.preventDefault();
+          act(item, "admin");
+        } else if (e.key === "Enter" && !e.ctrlKey && !e.shiftKey && !e.altKey && item && e.target.tagName !== "BUTTON") {
+          e.preventDefault();
+          act(item, "open");
+        } else if (e.ctrlKey && e.shiftKey && (e.code === "KeyE" || e.code === "KeyC") && item) {
+          e.preventDefault();
+          act(item, e.code === "KeyE" ? "locate" : "copy");
+        } else if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && item) {
+          e.preventDefault();
+          const r = list.querySelector(".row.active").getBoundingClientRect();
+          openMenu(item, r.left + 24, r.bottom);
+          menu.sel = 0;
+          menuEl.querySelector("button").classList.add("sel");
+        }
+      });
+
+      // ───── 打开插件 ─────
+
+      // 从选中的文字、搜索框打的字（「搜索文件」「显示所有结果」）打开：带着这段字搜；关键字、我的面板打开：从空的开始
+      helper.onEnter(async ({ type, text }) => {
+        const saved = await helper.db.get("sort");
+        if (SORTS.some(([v]) => v === saved)) sort = saved;
+        sortSel.value = sort;
+        if (type === "over" || type === "regex") input.value = (text ?? "").trim();
+        input.focus();
+        run();
+      });
+      input.focus();
+    </script>
+  </body>
+</html>

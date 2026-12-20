@@ -1,0 +1,83 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pluckr",
+  "version": "../package.json",
+  "identifier": "io.github.dreamhoa.pluckr",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "panel",
+        "title": "Pluckr",
+        "url": "index.html",
+        "width": 400,
+        "height": 300,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "dragDropEnabled": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' plugin: http://*.localhost; frame-src plugin: http://*.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Pluckr",
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../builtin-plugins/": "builtin-plugins/",
+      "../plugins/calc/plugin.json": "builtin-plugins/calc/plugin.json",
+      "../plugins/calc/index.html": "builtin-plugins/calc/index.html",
+      "../plugins/calc/app.js": "builtin-plugins/calc/app.js",
+      "../plugins/calc/logo.svg": "builtin-plugins/calc/logo.svg",
+      "../plugins/calc/lib/": "builtin-plugins/calc/lib/",
+      "../plugins/translate/plugin.json": "builtin-plugins/translate/plugin.json",
+      "../plugins/translate/index.html": "builtin-plugins/translate/index.html",
+      "../plugins/translate/app.js": "builtin-plugins/translate/app.js",
+      "../plugins/translate/logo.svg": "builtin-plugins/translate/logo.svg",
+      "../plugins/translate/lib/": "builtin-plugins/translate/lib/",
+      "../plugins/memo/plugin.json": "builtin-plugins/memo/plugin.json",
+      "../plugins/memo/index.html": "builtin-plugins/memo/index.html",
+      "../plugins/memo/app.js": "builtin-plugins/memo/app.js",
+      "../plugins/memo/logo.svg": "builtin-plugins/memo/logo.svg",
+      "../plugins/memo/lib/": "builtin-plugins/memo/lib/",
+      "../plugins/file-search/plugin.json": "builtin-plugins/file-search/plugin.json",
+      "../plugins/file-search/index.html": "builtin-plugins/file-search/index.html",
+      "../plugins/file-search/logo.svg": "builtin-plugins/file-search/logo.svg",
+      "../plugins/phone-transfer/plugin.json": "builtin-plugins/phone-transfer/plugin.json",
+      "../plugins/phone-transfer/index.html": "builtin-plugins/phone-transfer/index.html",
+      "../plugins/phone-transfer/logo.svg": "builtin-plugins/phone-transfer/logo.svg",
+      "../plugins/phone-transfer/qrcodegen.js": "builtin-plugins/phone-transfer/qrcodegen.js",
+      "phone/pluckr.apk": "phone/pluckr.apk"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "languages": ["English", "SimpChinese"],
+        "installerHooks": "windows/hooks.nsh",
+        "template": "windows/installer.nsi"
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  }
+}

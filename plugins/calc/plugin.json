@@ -1,0 +1,28 @@
+{
+  "id": "calc",
+  "name": { "zh": "计算稿纸", "en": "Calculator" },
+  "version": "1.0.0",
+  "description": { "zh": "计算选中的算式，或在稿纸中逐行计算", "en": "Calculate selected expressions, or work line by line on a sheet" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "height": 424,
+  "features": [
+    {
+      "code": "calc",
+      "explain": { "zh": "计算稿纸", "en": "Calculator" },
+      "autoRun": true,
+      "cmds": [
+        "计算",
+        "计算稿纸",
+        "calc",
+        "js",
+        {
+          "type": "regex",
+          "label": { "zh": "打开稿纸", "en": "Calculator" },
+          "match": "^[\\s(（+\\-−－]*[\\d０-９][\\d０-９,.\\s]*(?:[)）%％\\s]*[-+*/^×÷−＋－＊／＾xX][\\s(（+\\-−－]*[\\d０-９][\\d０-９,.\\s]*)+[)）%％\\s]*[=＝]?$",
+          "exclude": "^\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}$|^1\\d{2}[-\\s]\\d{4}[-\\s]\\d{4}$|^0\\d{2,3}-\\d{7,8}$"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Hello</title>
+    <style>
+      body { font-family: system-ui, "Microsoft YaHei UI", sans-serif; padding: 12px 16px; margin: 0; color: #222; font-size: 14px; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+      button { font-size: 14px; padding: 5px 12px; cursor: pointer; }
+      pre { background: #f5f5f5; padding: 8px; white-space: pre-wrap; word-break: break-word; min-height: 2em; margin: 8px 0 0; }
+    </style>
+  </head>
+  <body>
+    <div id="enter">等待 onEnter…</div>
+    <div class="row">
+      <button id="read">读剪贴板</button>
+      <button id="copy">复制「你好」</button>
+      <button id="settings">读插件设置</button>
+      <button id="count">打开次数 +1（存 db）</button>
+      <button id="clear">清空次数</button>
+      <button id="last-out">上次关掉时存的</button>
+    </div>
+    <div class="row">
+      <button id="tall">高度 600</button>
+      <button id="short">高度 200</button>
+      <button id="notepad">打开记事本</button>
+      <button id="hide">藏起面板</button>
+      <button id="out">退出插件</button>
+    </div>
+    <pre id="out-text"></pre>
+    <script>
+      const out = document.getElementById("out-text");
+      const show = (v) => (out.textContent = typeof v === "string" ? v : JSON.stringify(v, null, 2));
+      const on = (id, fn) =>
+        (document.getElementById(id).onclick = async () => {
+          try {
+            show(await fn());
+          } catch (e) {
+            show("出错：" + e.message);
+          }
+        });
+
+      helper.onEnter(({ code, text, type, where }) => {
+        document.getElementById("enter").textContent =
+          `功能：${code}　触发文字：${text || "（无）"}　打开方式：${type}　在：${where}`;
+      });
+      // 插件要被关掉（面板藏起、返回、分离、关窗口）前调；返回 Promise 的话本软件等它完成（最多 0.5 秒）再关
+      helper.onPluginOut(() => helper.db.set("lastOut", new Date().toLocaleString()));
+      on("read", () => helper.readClipboard());
+      on("copy", async () => (await helper.copyText("你好"), "已复制「你好」"));
+      on("settings", () => helper.getSettings());
+      on("count", async () => {
+        const n = ((await helper.db.get("count")) ?? 0) + 1;
+        await helper.db.set("count", n);
+        return `已存：count = ${n}（重启软件后应该还在）`;
+      });
+      on("clear", async () => (await helper.db.remove("count"), "已清空"));
+      on("last-out", async () => `上次关掉时间：${(await helper.db.get("lastOut")) ?? "（还没有）"}`);
+      on("tall", () => helper.setHeight(600));
+      on("short", () => helper.setHeight(200));
+      on("notepad", async () => (await helper.openPath("notepad.exe"), "已打开记事本"));
+      on("hide", () => helper.hideMainWindow());
+      on("out", () => helper.outPlugin());
+    </script>
+  </body>
+</html>

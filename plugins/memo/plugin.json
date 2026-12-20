@@ -1,0 +1,17 @@
+{
+  "id": "memo",
+  "name": { "zh": "备忘录", "en": "Memo" },
+  "version": "1.0.0",
+  "description": { "zh": "用 Markdown 快速记录，自动保存在本机", "en": "Quick Markdown notes, saved automatically on this PC" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "width": 760,
+  "height": 496,
+  "settings": [
+    {"key": "fontSize", "label": {"zh": "字号", "en": "Font size"}, "type": "number", "default": 16, "min": 12, "max": 24, "unit": {"zh": "像素", "en": "px"}}
+  ],
+  "features": [
+    { "code": "memo", "explain": { "zh": "备忘录", "en": "Memo" }, "cmds": ["备忘录", "笔记", "memo", "note"] },
+    { "code": "capture", "explain": { "zh": "记到备忘录", "en": "Add to Memo" }, "cmds": [{ "type": "over", "label": { "zh": "记到备忘录", "en": "Add to Memo" }, "maxLength": 100000 }] }
+  ]
+}

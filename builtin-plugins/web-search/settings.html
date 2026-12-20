@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Web search</title>
+    <style>
+      body { margin: 0; padding: 4px 2px 8px; background: transparent; }
+      p { margin: 0 0 10px; color: var(--pk-text-muted); font-size: var(--pk-fs-caption); }
+      /* 一行：开关、名字、网址、删除（和设置窗口插件列表一个样子）。开关的样子是基座给的 class="switch" */
+      .row { display: grid; grid-template-columns: auto 120px 1fr auto; gap: 8px; align-items: center; margin-bottom: 6px; }
+      .row input[type="text"] { width: 100%; box-sizing: border-box; }
+      .row.off input[type="text"] { opacity: 0.55; }
+      .error { grid-column: 2 / 5; color: var(--pk-danger); font-size: var(--pk-fs-caption); margin: -2px 0 4px; }
+      .del { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: none; background: none; border-radius: 50%; color: var(--pk-text-muted); }
+      .del:hover { background: var(--pk-bg-soft); color: var(--pk-danger); }
+      .actions { display: flex; gap: 8px; margin-top: 10px; }
+    </style>
+  </head>
+  <body>
+    <p id="intro"></p>
+    <div id="list"></div>
+    <div class="actions">
+      <button id="add"></button>
+      <button id="reset"></button>
+    </div>
+    <script type="module">
+      import { DEFAULTS, loadEngines, saveEngines, problemOf, L } from "./engines.js";
+
+      // 改动只在这里，点设置窗口底部的「保存」才存（helper.onSave）；点「取消」、关窗口就不存
+      let engines = await loadEngines();
+      const $ = (id) => document.getElementById(id);
+      // 一句短说明：%s 怎么写（和浏览器「自定义搜索引擎」一样，可以从浏览器设置里复制）
+      $("intro").innerHTML = L("网址中的 <b>%s</b> 代表搜索内容，格式与浏览器自定义搜索引擎相同", "In the URL, <b>%s</b> stands for the search text, as in a browser's custom search engines");
+      $("add").textContent = L("添加", "Add");
+      $("reset").textContent = L("恢复默认", "Reset");
+      const TRASH =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>';
+
+      function render() {
+        const list = $("list");
+        list.replaceChildren();
+        engines.forEach((e, i) => {
+          const row = document.createElement("div");
+          row.className = "row" + (e.on ? "" : " off");
+          const on = Object.assign(document.createElement("input"), { type: "checkbox", className: "switch", checked: e.on });
+          on.id = `engine-on-${e.code ?? i}`;
+          on.setAttribute("aria-label", L(`启用 ${e.name}`, `Turn on ${e.name}`));
+          on.onchange = () => update(i, { on: on.checked });
+          const name = Object.assign(document.createElement("input"), { type: "text", className: "name", value: e.name, placeholder: L("名称", "Name"), spellcheck: false });
+          name.setAttribute("aria-label", L("名称", "Name"));
+          name.onchange = () => update(i, { name: name.value.trim() });
+          const url = Object.assign(document.createElement("input"), { type: "text", value: e.url, placeholder: "https://example.com/search?q=%s", spellcheck: false });
+          url.setAttribute("aria-label", L(`${e.name} 的网址`, `${e.name} URL`));
+          url.onchange = () => update(i, { url: url.value.trim() });
+          const del = Object.assign(document.createElement("button"), { className: "del", innerHTML: TRASH, title: L(`删除 ${e.name}`, `Remove ${e.name}`) });
+          del.setAttribute("aria-label", L(`删除 ${e.name}`, `Remove ${e.name}`));
+          del.onclick = () => {
+            engines.splice(i, 1);
+            render();
+          };
+          row.append(on, name, url, del);
+          list.append(row);
+          const problem = problemOf(e);
+          if (problem) list.append(Object.assign(document.createElement("div"), { className: "error", textContent: problem }));
+        });
+        // 量 body 本身：documentElement.scrollHeight 至少是 iframe 现在的高度，量不出比它矮的，下面会空一大块
+        helper.setHeight(Math.ceil(document.body.getBoundingClientRect().height));
+      }
+
+      function update(i, changes) {
+        engines[i] = { ...engines[i], ...changes };
+        render();
+      }
+
+      // 有填错的不存（错的那行下面有红字），设置窗口弹出这句话
+      helper.onSave(async () => {
+        if (engines.some(problemOf)) throw new Error(L("请修正错误后再保存", "Fix the errors first"));
+        await saveEngines(engines);
+      });
+
+      $("add").onclick = () => {
+        engines.push({ code: `custom-${Date.now().toString(36)}`, name: "", url: "", on: true });
+        render();
+        $("list").querySelectorAll("input.name")[engines.length - 1]?.focus();
+      };
+      $("reset").onclick = () => {
+        engines = DEFAULTS.map((e) => ({ ...e }));
+        render();
+      };
+      render();
+    </script>
+  </body>
+</html>

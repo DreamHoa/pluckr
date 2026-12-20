@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>小工具</title>
+  </head>
+  <body>
+    <!-- 不显示页面（mainHide）：做完就收起面板。复制的两个只在选中文件时出现；多个文件一行一个。
+         打开链接 / 打开路径只在选中的整段文字是网址 / Windows 路径时出现（plugin.json 里的正则）：
+         www. 开头的补上 https://；路径两头的引号去掉（资源管理器「复制为路径」带引号） -->
+    <script>
+      helper.onEnter(async ({ code, text = "", files = [] }) => {
+        const t = text.trim();
+        if (code === "notepad") await helper.openPath("notepad.exe");
+        else if (code === "open-url") t && (await helper.openUrl(t.startsWith("www.") ? `https://${t}` : t));
+        else if (code === "open-path") t && (await helper.openPath(t.replace(/^"|"$/g, "")));
+        else if (files.length) await helper.copyText(files.map((f) => (code === "copy-name" ? f.name : f.path)).join("\r\n"));
+        await helper.hideMainWindow();
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,288 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>计算稿纸</title>
+    <!-- 颜色、字体、按钮和输入框的默认样子由本软件注入（--pk-* 变量，见 docs/plugin-format.md），深浅色跟着变 -->
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+
+      /* ── 划词自动算：面板顶部一条 ── */
+      /* 算式靠左、结果靠右，上下居中对齐（字号不同，按基线对齐时结果像往上跳）；放不下时结果换到下一行、仍靠右 */
+      #bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 12px;
+        padding: 12px 16px;
+        box-sizing: border-box;
+        font-variant-numeric: tabular-nums;
+      }
+      #bar .expr {
+        min-width: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: var(--pk-fs-title);
+      }
+      #bar .result {
+        margin-left: auto;
+        font-size: var(--pk-fs-display);
+        font-weight: 700;
+        color: var(--pk-text);
+      }
+      #bar .error {
+        font-size: var(--pk-fs-subtitle);
+        color: var(--pk-danger);
+      }
+      /* 运算符：亮青蓝色加粗，和数字区分；= 淡一点 */
+      .op {
+        color: #0ea5e9;
+        font-weight: 700;
+      }
+      @media (prefers-color-scheme: dark) {
+        .op {
+          color: #38bdf8;
+        }
+      }
+      .eq {
+        color: var(--pk-text-muted);
+      }
+
+      /* ── 稿纸 ── */
+      #pad {
+        display: flex;
+        height: 100%;
+      }
+      #main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      #top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 46px;
+        padding: 0 10px 0 10px;
+        border-bottom: 1px solid var(--pk-line);
+        flex: none;
+      }
+      #title {
+        font-size: var(--pk-fs-subtitle);
+        font-weight: 600;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        cursor: text;
+        border-radius: var(--pk-radius-sm);
+        padding: 2px 4px;
+      }
+      #title:hover {
+        background: var(--pk-bg-soft);
+      }
+      #title-input {
+        font-size: var(--pk-fs-subtitle);
+        width: 220px;
+      }
+      #dirty {
+        flex: none;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #clear {
+        margin-left: auto;
+        flex: none;
+      }
+      #save {
+        flex: none;
+      }
+      #scroll {
+        flex: 1;
+        overflow: auto;
+      }
+      #sheet {
+        display: flex;
+        min-height: 100%;
+        padding: 8px 0;
+        box-sizing: border-box;
+        --line: 30px;
+      }
+      #editor {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        padding: 0 8px 0 14px;
+        border: none;
+        border-radius: 0;
+        outline: none;
+        background: transparent;
+        resize: none;
+        overflow: hidden;
+        white-space: pre;
+        font: 17px/var(--line) var(--pk-font);
+        font-variant-numeric: tabular-nums;
+        color: var(--pk-text);
+      }
+      #editor:focus {
+        box-shadow: none;
+      }
+      #results {
+        flex: none;
+        max-width: 45%;
+        padding-right: 14px;
+        text-align: right;
+        font: 17px/var(--line) var(--pk-font);
+        font-variant-numeric: tabular-nums;
+      }
+      #results > div {
+        height: var(--line);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .value {
+        cursor: pointer;
+        color: var(--pk-accent-text);
+        border-radius: var(--pk-radius-sm);
+        padding: 1px 4px;
+      }
+      .value:hover {
+        background: var(--pk-hover);
+      }
+      #results .error {
+        color: var(--pk-danger);
+        font-size: var(--pk-fs-body);
+      }
+      /* ── 右边一栏：已保存的稿纸 ── */
+      #side {
+        width: 190px;
+        font-size: var(--pk-fs-body);
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        border-left: 1px solid var(--pk-line);
+        background: var(--pk-bg-soft);
+      }
+      #new {
+        margin: 8px;
+      }
+      #list {
+        flex: 1;
+        overflow-y: auto;
+        margin: 0;
+        padding: 0 6px 8px;
+        list-style: none;
+      }
+      #list li {
+        padding: 6px 8px;
+        border-radius: var(--pk-radius);
+        cursor: pointer;
+      }
+      #list li:hover {
+        background: var(--pk-hover);
+      }
+      #list li.current {
+        background: var(--pk-hover);
+        color: var(--pk-accent-text);
+      }
+      #list .name,
+      #list .time {
+        display: block;
+      }
+      #list .name {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      #list .time {
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #list input {
+        width: 100%;
+        box-sizing: border-box;
+      }
+      #empty {
+        padding: 4px 14px;
+        font-size: var(--pk-fs-small);
+        color: var(--pk-text-muted);
+      }
+      #menu {
+        position: fixed;
+        z-index: 10;
+        min-width: 96px;
+        padding: 4px;
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius);
+        background: var(--pk-bg);
+        box-shadow: var(--pk-shadow-popup);
+      }
+      #menu button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        border: none;
+        background: none;
+      }
+      #menu button:hover {
+        background: var(--pk-hover);
+      }
+
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        padding: 4px 12px;
+        border-radius: var(--pk-radius);
+        background: var(--pk-text);
+        color: var(--pk-bg);
+        font-size: var(--pk-fs-small);
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bar" hidden></div>
+
+    <div id="pad" hidden>
+      <div id="main">
+        <div id="top">
+          <span id="title"></span>
+          <span id="dirty" hidden></span>
+          <button id="clear"></button>
+          <button id="save"></button>
+        </div>
+        <div id="scroll">
+          <div id="sheet">
+            <textarea id="editor" spellcheck="false" wrap="off" ></textarea>
+            <div id="results"></div>
+          </div>
+        </div>
+      </div>
+      <div id="side">
+        <button id="new"></button>
+        <ul id="list"></ul>
+        <div id="empty"></div>
+      </div>
+    </div>
+
+    <div id="menu" hidden>
+      <button data-act="rename"></button>
+      <button data-act="delete"></button>
+    </div>
+    <div id="toast" hidden></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

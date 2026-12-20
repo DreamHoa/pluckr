@@ -1,0 +1,15 @@
+{
+  "id": "web-search",
+  "name": { "zh": "网页搜索", "en": "Web search" },
+  "version": "1.0.0",
+  "description": { "zh": "使用搜索引擎搜索选中的文字", "en": "Search the web for selected text" },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "settingsPage": "settings.html",
+  "features": [
+    { "code": "google", "explain": { "zh": "Google 搜索", "en": "Search Google" }, "mainHide": true, "cmds": ["Google", { "type": "over", "label": { "zh": "Google 搜索", "en": "Google" }, "maxLength": 500 }] },
+    { "code": "bing", "explain": { "zh": "Bing 搜索", "en": "Search Bing" }, "mainHide": true, "cmds": ["Bing", { "type": "over", "label": { "zh": "Bing 搜索", "en": "Bing" }, "maxLength": 500 }] },
+    { "code": "yandex", "explain": { "zh": "Yandex 搜索", "en": "Search Yandex" }, "mainHide": true, "cmds": ["Yandex", { "type": "over", "label": { "zh": "Yandex 搜索", "en": "Yandex" }, "maxLength": 500 }] },
+    { "code": "duckduckgo", "explain": { "zh": "DuckDuckGo 搜索", "en": "Search DuckDuckGo" }, "mainHide": true, "cmds": ["DuckDuckGo", { "type": "over", "label": { "zh": "DuckDuckGo 搜索", "en": "DuckDuckGo" }, "maxLength": 500 }] }
+  ]
+}

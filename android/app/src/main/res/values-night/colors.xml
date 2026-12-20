@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#121316</color>
+    <color name="surface">#1F2124</color>
+    <color name="hero">#26292D</color>
+    <color name="icon_bg">#33363B</color>
+    <color name="primary">#A6C8F5</color>
+    <color name="on_primary">#0B2F52</color>
+    <color name="main_tile">#2C3A4B</color>
+    <color name="on_main_tile">#DCE6F3</color>
+    <color name="text">#E3E3E6</color>
+    <color name="text_variant">#C4C7CC</color>
+    <color name="ok">#8FD3A6</color>
+    <color name="dot_ok">#6FBF8A</color>
+    <color name="error">#F2B8B5</color>
+    <color name="sheet">#1F2124</color>
+    <color name="ripple">#1FE3E3E6</color>
+</resources>

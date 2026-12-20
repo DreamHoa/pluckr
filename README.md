@@ -1,0 +1,95 @@
+# Pluckr
+
+**English** | [简体中文](README.zh-CN.md)
+
+Text selection tools for Windows. Select some text and press the mouse **Back** button: a small panel opens next to the pointer.
+Look up a word, see the result of a formula, or pick an action for the selection — translate, search the web, save to notes, and more.
+With nothing selected, the same button opens your pinned tools and a search box for apps and features.
+
+Pluckr is a small native host (Tauri 2 + Rust, using the system's WebView2) with features built as plugins. Plugin pages load only when you open them.
+
+## Features
+
+| | |
+|---|---|
+| **Selection panel** | Opens next to the pointer and works with the keyboard (arrow keys, Enter, Esc). Also works on selected files (copy path, copy name). |
+| **Dictionary** | Offline English–Chinese dictionary (ECDICT, ~760,000 entries) with spelling correction. |
+| **Translate** | DeepL, Google, Microsoft, Alibaba, Baidu and any OpenAI-compatible API (you can add several). Uses your own API keys. Can paste the translation back over the selection. |
+| **Search** | Search installed apps (including pinyin for Chinese names) and plugin features. The File search plugin finds files on this PC by name, powered by Everything; turn on **Show files in panel search** in its settings to include files in the panel too. |
+| **Notes** | Markdown notes with live preview, tables and images. One `.md` file per note; deleted notes can be restored for 30 days. |
+| **Calculator** | Select a formula to see the result, or use the scratchpad to work line by line. |
+| **Phone transfer** | Send text, photos and files from your phone to the PC, or get the PC's clipboard on your phone, over the local network. Android app included; iPhone uses a Shortcut. |
+| **Scroll mode** | A shortcut that turns mouse movement into scrolling, useful when the scroll wheel doesn't work. |
+| **Plugins** | A plugin is a folder with a `plugin.json` and a web page. Import a folder or a `.zip`. |
+
+The interface is available in English and Simplified Chinese and follows the Windows display language by default.
+
+## Install
+
+Requirements: Windows 10 or 11, 64-bit. The installer sets up WebView2 if it's missing.
+
+1. Download `Pluckr_x.y.z_x64-setup.exe` from [Releases](../../releases).
+2. Run it. Setup needs administrator rights because it installs for all users and, if selected, the file search service.
+   The installer isn't code-signed, so Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+3. On the last page, click **Launch Pluckr**. Pluckr runs in the notification area. Select text anywhere and press the mouse Back button.
+
+Pluckr starts with Windows by default. To change this, go to Settings → General → Run at startup.
+
+To upgrade, run the new installer over the old one. Settings, plugins and notes are kept.
+
+## Usage
+
+| To | Do this |
+|---|---|
+| Act on selected text | Select text, press the mouse Back button. Use the arrow keys or the mouse to pick an action, Enter to open it. |
+| Open pinned tools or search | Press the mouse Back button with nothing selected, then type. |
+| Change the activation key | Settings → Panel → Activation shortcut. A keyboard shortcut works too. |
+| Assign a shortcut to a feature | Settings → Shortcuts. |
+| Open a plugin in its own window | Press Ctrl+D inside the plugin. |
+| Pause Pluckr | Right-click the tray icon → Pause. Full-screen apps and apps you exclude in Settings are ignored automatically. |
+
+## Privacy
+
+- Translation sends the text you translate only to the services you turn on, with your own keys. Nothing is translated automatically unless you enable it.
+- Pluckr doesn't keep translation history. Its log doesn't record your typing, selected text, clipboard contents or keys. It can contain shortcuts you set, file paths and names, and local network addresses, so check it before sharing.
+- API keys are encrypted with Windows DPAPI for the current user. If encryption fails, the settings aren't saved.
+- Phone transfer is on by default: Pluckr listens on port 53320 and setup adds a Windows Firewall rule for private networks. Requests need a key, except downloading the Android app. Traffic is plain HTTP, so use it on networks you trust. To stop it, turn off the Phone transfer plugin in Settings → Plugins.
+- Plugins run with full access to the host API. Only import plugins you trust.
+
+Data lives in `%APPDATA%\io.github.dreamhoa.pluckr` (Settings → General has a button to open it).
+
+## Writing plugins
+
+See [docs/plugin-format.md](docs/plugin-format.md) (in Chinese) and the minimal example in [examples/hello-plugin](examples/hello-plugin).
+
+## Building from source
+
+On Windows, with [Node.js](https://nodejs.org) 24, [Rust](https://rustup.rs) (stable) and the [Tauri prerequisites](https://tauri.app/start/prerequisites/):
+
+```powershell
+npm ci
+node plugins/translate/build-dict.mjs   # downloads and packs the dictionary data (not stored in the repository)
+npx tauri build --bundles nsis          # installer in src-tauri/target/release/bundle/nsis/
+```
+
+Tests: `cargo test` in `src-tauri/`, and `node --test "plugins/*/test/*.test.mjs" "src/test/*.test.mjs"` after `npm run build`.
+Page tests use Chrome or Edge; set `PLUCKR_BROWSER` to the browser's path if it isn't found, and check that the summary shows no skipped tests.
+
+The Android app is in [android/](android/) (Kotlin, no third-party libraries). A built copy is already in `src-tauri/phone/pluckr.apk`, so you only need the Android tools to change the app.
+To rebuild it, install JDK 21 and the Android SDK (platform 37), set `ANDROID_HOME`, and run `android/build.sh`
+(or `gradlew.bat assembleRelease` in `android/`, then copy `app/build/outputs/apk/release/app-release.apk` to `src-tauri/phone/pluckr.apk`).
+Without your own signing key the build is signed with the Android debug key; set `PLUCKR_ANDROID_SIGNING` to a properties file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) to use one. A build signed with a different key can't be installed over the official app; uninstall it first.
+
+## Third-party components
+
+- [Everything](https://www.voidtools.com) by voidtools — file search engine (MIT-style license, shipped as `everything/License.txt`)
+- [ECDICT](https://github.com/skywind3000/ECDICT) — dictionary data (MIT)
+- [WordNet 3.0](https://wordnet.princeton.edu) — synonyms (WordNet license, shipped with the dictionary data)
+- [QR Code generator](https://github.com/nayuki/QR-Code-generator) by Project Nayuki (MIT)
+- [Tauri](https://tauri.app), [Svelte](https://svelte.dev), [CodeMirror](https://codemirror.net) and the packages listed in [`src-tauri/Cargo.lock`](src-tauri/Cargo.lock) and [`package-lock.json`](package-lock.json)
+
+Details are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which is also installed with the program.
+
+## License
+
+Pluckr is free software under the [GNU General Public License v3.0](LICENSE). You may use, study, change and share it; if you distribute a modified version, you must release its source code under the same license.

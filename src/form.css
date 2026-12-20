@@ -1,0 +1,168 @@
+/* 设置窗口和插件设置窗口共用的卡片、行、提示卡片样子（src/settings/、src/pluginsettings/ 的 main.js 引入）。
+   开关 input.switch 在 theme.css，插件页面也能用。
+   卡片里一行：左边名字和说明（.text > .title / .desc），右边控件（.control）。 */
+.card {
+  background: var(--pk-bg);
+  border-radius: var(--pk-radius-lg);
+  padding: 0 16px;
+  box-shadow: var(--pk-shadow-card);
+}
+
+.card + .card {
+  margin-top: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 56px;
+  padding: 10px 0;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--pk-line);
+}
+
+.card > :last-child {
+  border-bottom: none;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.title.strong {
+  font-weight: 600;
+}
+
+.desc {
+  font-size: var(--pk-fs-caption);
+  color: var(--pk-text-muted);
+  margin-top: 2px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+button.primary {
+  background: var(--pk-accent);
+  border-color: var(--pk-accent);
+  color: var(--pk-on-accent);
+}
+
+button.primary:hover {
+  filter: brightness(1.08);
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: var(--pk-fs-small);
+}
+
+/* 只有图标的圆按钮（关闭、删除） */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border: none;
+  background: none;
+  color: var(--pk-text-muted);
+  border-radius: 50%;
+}
+
+.icon-btn:hover {
+  background: var(--pk-bg-soft);
+}
+
+.icon-btn.danger:hover {
+  color: var(--pk-danger);
+}
+
+button.small {
+  padding: 2px 10px;
+  font-size: var(--pk-fs-small);
+}
+
+/* 右下角浮起的提示卡片（src/Toast.svelte、设置窗口的导入进度）：外框 .toasts 盖在内容上面，不推动内容；
+   放它的那一层要是 position: relative */
+.toasts {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(360px, calc(100% - 32px));
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 6px 9px 12px;
+  border-radius: var(--pk-radius-lg);
+  background: var(--pk-bg);
+  color: var(--pk-text);
+  border: 1px solid var(--pk-line);
+  box-shadow: var(--pk-shadow-popup);
+  white-space: pre-wrap;
+  pointer-events: auto;
+}
+.toast .msg {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--pk-fs-small);
+  line-height: 1.4;
+}
+.toast .msg .desc {
+  display: block;
+}
+.toast .mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--pk-success);
+  color: #fff;
+  font-size: var(--pk-fs-caption);
+  font-weight: 700;
+}
+.toast.error .mark {
+  background: var(--pk-danger);
+}
+
+/* 短说明末尾的「更多」（src/MoreLink.svelte）：和说明连在一行，像链接。和说明之间用空格隔开（写在用它的地方），
+   换行时空格自己消失；用左外边距的话，掉到下一行时行首会多出一截缩进 */
+.more {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--pk-accent-text);
+  cursor: pointer;
+}
+
+.more:hover {
+  background: none;
+  text-decoration: underline;
+}

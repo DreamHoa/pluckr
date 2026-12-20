@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+android/gradlew text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# 第三方文件原样保存
+src-tauri/everything/License.txt -text

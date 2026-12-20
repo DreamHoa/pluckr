@@ -1,0 +1,210 @@
+{
+  "id": "file-search",
+  "name": {
+    "zh": "文件搜索",
+    "en": "File search"
+  },
+  "version": "1.0.0",
+  "description": {
+    "zh": "按名称搜索本机的文件和文件夹",
+    "en": "Search files and folders on this PC by name"
+  },
+  "logo": "logo.svg",
+  "main": "index.html",
+  "width": 760,
+  "height": 496,
+  "features": [
+    {
+      "code": "search",
+      "explain": {
+        "zh": "文件搜索",
+        "en": "File search"
+      },
+      "cmds": [
+        "文件搜索",
+        "文件",
+        "搜文件",
+        "file",
+        "find",
+        {
+          "type": "over",
+          "label": {
+            "zh": "搜索文件",
+            "en": "Search files"
+          },
+          "maxLength": 500
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "type": "section",
+      "label": {
+        "zh": "面板",
+        "en": "Panel"
+      }
+    },
+    {
+      "key": "showInPanel",
+      "label": {
+        "zh": "在面板搜索中显示文件",
+        "en": "Show files in panel search"
+      },
+      "type": "checkbox",
+      "description": {
+        "zh": "在面板搜索结果中列出匹配的文件",
+        "en": "List matching files in panel search results"
+      },
+      "help": {
+        "zh": "开启后，在面板搜索框中输入至少 2 个字符时，列出最近修改的 5 个匹配文件，排在应用和插件功能之后。",
+        "en": "When on, typing two or more characters in the panel search box lists the 5 most recently modified matching files, after apps and plugin features."
+      }
+    },
+    {
+      "type": "section",
+      "label": {
+        "zh": "搜索范围",
+        "en": "Search scope"
+      },
+      "description": {
+        "zh": "更改后重新建立索引",
+        "en": "The index is rebuilt after changes"
+      }
+    },
+    {
+      "key": "excludeFolders",
+      "label": {
+        "zh": "排除的文件夹",
+        "en": "Excluded folders"
+      },
+      "type": "textarea",
+      "default": "C:\\Windows",
+      "description": {
+        "zh": "每行一个完整路径",
+        "en": "One full path per line"
+      }
+    },
+    {
+      "key": "excludeHidden",
+      "label": {
+        "zh": "排除隐藏文件和文件夹",
+        "en": "Exclude hidden files and folders"
+      },
+      "type": "checkbox",
+      "default": "true"
+    },
+    {
+      "key": "excludeSystem",
+      "label": {
+        "zh": "排除系统文件和文件夹",
+        "en": "Exclude system files and folders"
+      },
+      "type": "checkbox",
+      "default": "true"
+    },
+    {
+      "key": "includeOnlyFiles",
+      "label": {
+        "zh": "仅包含文件",
+        "en": "Include only files"
+      },
+      "type": "text",
+      "placeholder": "*.docx;*.pdf",
+      "description": {
+        "zh": "通配符，用分号分隔；留空表示全部",
+        "en": "Wildcards separated by semicolons. Leave blank to include all"
+      }
+    },
+    {
+      "key": "excludeFiles",
+      "label": {
+        "zh": "排除文件",
+        "en": "Exclude files"
+      },
+      "type": "text",
+      "placeholder": "*.tmp;*.log",
+      "description": {
+        "zh": "通配符，用分号分隔",
+        "en": "Wildcards separated by semicolons"
+      }
+    },
+    {
+      "type": "section",
+      "label": {
+        "zh": "搜索选项",
+        "en": "Search options"
+      }
+    },
+    {
+      "key": "matchCase",
+      "label": {
+        "zh": "区分大小写",
+        "en": "Match case"
+      },
+      "type": "checkbox"
+    },
+    {
+      "key": "matchWholeWord",
+      "label": {
+        "zh": "全字匹配",
+        "en": "Match whole words"
+      },
+      "type": "checkbox"
+    },
+    {
+      "key": "matchPath",
+      "label": {
+        "zh": "匹配路径",
+        "en": "Match path"
+      },
+      "type": "checkbox",
+      "description": {
+        "zh": "同时匹配所在文件夹的名称",
+        "en": "Also match folder names in the path"
+      }
+    },
+    {
+      "key": "matchDiacritics",
+      "label": {
+        "zh": "区分变音符号",
+        "en": "Match diacritics"
+      },
+      "type": "checkbox",
+      "description": {
+        "zh": "例如 é 和 e 视为不同",
+        "en": "For example, é and e are treated as different"
+      }
+    },
+    {
+      "type": "section",
+      "label": {
+        "zh": "高级",
+        "en": "Advanced"
+      },
+      "key": "everythingIniOn",
+      "collapse": true,
+      "description": {
+        "zh": "直接修改 Everything 配置",
+        "en": "Edit Everything settings directly"
+      }
+    },
+    {
+      "key": "everythingIni",
+      "label": {
+        "zh": "Everything 配置",
+        "en": "Everything settings"
+      },
+      "type": "textarea",
+      "placeholder": "auto_include_removable_volumes=1",
+      "description": {
+        "zh": "直接写入 Everything 配置文件，每行一个 key=value。填写错误可能导致文件搜索无法使用",
+        "en": "Written directly to the Everything settings file, one key=value per line. Incorrect values may stop file search from working"
+      },
+      "help": {
+        "zh": "按 Everything.ini 格式填写，设置项说明见 voidtools 网站：https://www.voidtools.com/support/everything/ini/ 。保存后后台的 Everything 自动重启。托盘图标、后台运行、服务通道，以及本页上方已有的设置项不能在此更改。",
+        "en": "Use the Everything.ini format. For the list of settings, see https://www.voidtools.com/support/everything/ini/ . The background Everything process restarts after saving. The tray icon, background running, service pipe and the settings above can't be changed here."
+      }
+    }
+  ]
+}

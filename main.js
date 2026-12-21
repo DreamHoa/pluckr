@@ -101,9 +101,9 @@ async function moveTo(x, y, ms = 800) {
   cursor.style.transitionDuration = `${ms}ms`; cursor.style.transform = `translate(${x}px, ${y}px)`; cx = x; cy = y;
   await sleep(ms);
 }
-async function pressBack() {
+async function pressKey() {
   // 提示放在指针左下，面板在右下，不挡住面板
-  press.style.left = `${Math.max(8, cx - 112)}px`; press.style.top = `${cy + 14}px`;
+  press.style.left = `${Math.max(8, cx - 130)}px`; press.style.top = `${cy + 14}px`;
   press.classList.add("on"); await sleep(450);
 }
 function showPanel(p) {
@@ -121,23 +121,23 @@ async function pointAt(el, ms = 600) { const r = local(el); await moveTo(r.x + r
 async function click(el, cls = "hit") { el.classList.add(cls); await sleep(160); el.classList.remove(cls); }
 
 const scenes = [
-  // 算式：选中 → 侧键 → 结果 → 点结果复制
+  // 算式：选中 → 快捷键 → 结果 → 点结果复制
   async (live) => {
     await selectText($("#t-calc"), 650); if (!live()) return;
-    await sleep(250); await pressBack(); showPanel($("#p-calc")); await sleep(1300); if (!live()) return;
+    await sleep(250); await pressKey(); showPanel($("#p-calc")); await sleep(1300); if (!live()) return;
     await pointAt($("#calc-res .res")); await click($("#calc-res"), "press-in");
     $("#calc-toast").classList.add("on"); await sleep(1800);
   },
-  // 单词：选中 → 侧键 → 词典
+  // 单词：选中 → 快捷键 → 词典
   async (live) => {
     await selectText($("#t-word"), 450); if (!live()) return;
-    await sleep(250); await pressBack(); showPanel($("#p-dict")); await sleep(1600); if (!live()) return;
+    await sleep(250); await pressKey(); showPanel($("#p-dict")); await sleep(1600); if (!live()) return;
     await pointAt(vis("#p-dict .syn b")); await sleep(1700);
   },
-  // 句子：选中 → 侧键 → 点「翻译」→ 点「贴回」，原文换成译文
+  // 句子：选中 → 快捷键 → 点「翻译」→ 点「贴回」，原文换成译文
   async (live) => {
     const t = $("#t-tr"); await selectText(t, 900); if (!live()) return;
-    await sleep(250); await pressBack(); const p = $("#p-tr"); showPanel(p); await sleep(900); if (!live()) return;
+    await sleep(250); await pressKey(); const p = $("#p-tr"); showPanel(p); await sleep(900); if (!live()) return;
     await pointAt($("#tr-tile")); $("#tr-tile").classList.add("on"); await sleep(350); p.classList.add("tr"); await sleep(1300); if (!live()) return;
     await pointAt(vis("#tr-paste")); await click($("#tr-paste")); await sleep(150);
     p.classList.remove("on"); t.classList.add("done"); await sleep(2200);

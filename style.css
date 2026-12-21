@@ -1,7 +1,7 @@
 @font-face { font-family: "Inter"; src: url(assets/inter.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 
 /* 配色：Raycast 的蓝光为主，加 Framer 模板式的紫、青流光 */
-:root { --bg:#07080d; --b1:#3b5bfd; --b2:#2f8cff; --b3:#8b5cf6; --b4:#19c3e6; --beam:1; --g1:#7cb6ff; --g2:#b49cff; --accent:#7cb6ff; }
+:root { --bg:#07080d; --b1:#3b5bfd; --b2:#2f8cff; --b3:#8b5cf6; --b4:#19c3e6; --g1:#7cb6ff; --g2:#b49cff; --accent:#7cb6ff; }
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
@@ -24,9 +24,6 @@ img { display: block; }
 @keyframes drift1 { to { transform: translate(180px, 120px) scale(1.15); } }
 @keyframes drift2 { to { transform: translate(-200px, 140px) scale(.9); } }
 @keyframes drift3 { to { transform: translate(-160px, -120px) scale(1.2); } }
-.aurora .beam { position: absolute; left: 50%; top: 0; width: 2px; height: 150px; opacity: var(--beam);
-  background: linear-gradient(#cfe3ff, transparent); box-shadow: 0 0 40px 8px rgba(147,197,253,.45); animation: beam 4s ease-in-out infinite; }
-@keyframes beam { 50% { opacity: calc(var(--beam) * .55); } }
 
 /* ── 导航：悬浮胶囊、毛玻璃，往下滚时收窄（照 Framer 模板、Linear） ── */
 .nav-wrap { position: sticky; top: 16px; z-index: 50; display: flex; justify-content: center; padding: 0 24px; }
@@ -151,6 +148,10 @@ pre .k { color: #7cb6ff; } pre .s { color: #a5e3b5; } pre .v { color: #f5b971; }
 /* 滚到才出现 */
 .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s cubic-bezier(.2,.8,.2,1), transform .8s cubic-bezier(.2,.8,.2,1); transition-delay: var(--d, 0s); }
 .reveal.in { opacity: 1; transform: none; }
+/* 导航跳转：目标让出悬浮导航栏的高度（导航底边距顶 74px）；插件、隐私卡片只淡入不位移，
+   否则跳转按位移前的位置算，动画结束后卡片又往上缩进导航栏下面 */
+#plugins, #privacy { scroll-margin-top: 96px; }
+.dual .reveal { transform: none; }
 
 
 /* 窄屏：舞台整体缩小，网格变单列 */

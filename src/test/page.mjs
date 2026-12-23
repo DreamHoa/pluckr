@@ -17,6 +17,8 @@ import { extname, join, normalize, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const THEME = readFileSync(join(ROOT, "src/theme.css"), "utf8");
+// 复制按钮用真的那份（和 src-tauri/src/protocol.rs 一样去掉 export 塞进页面）
+const COPY = readFileSync(join(ROOT, "src/copy.js"), "utf8").replaceAll("export function ", "function ");
 
 function findBrowser() {
   if (process.env.PLUCKR_BROWSER) return process.env.PLUCKR_BROWSER;
@@ -158,7 +160,9 @@ window.helper = {
   },
 };
 window.__db = db;
-})();`;
+})();
+Object.assign(window.helper, (() => {${COPY}
+return { copyButton, copyOnClick }; })());`;
 
 // ───────── 静态文件 ─────────
 
@@ -288,11 +292,12 @@ export function closeBrowser() {
 }
 
 // 插件 plugin.json 里设置项的默认值（真的宿主 getSettings 也会补上）。没有 plugin.json 的（做设计时的网页样稿，见 shot.mjs）按空清单
-function defaultsOf(dir) {
+function defaultsOf(dir, lang) {
   const file = join(dir, "plugin.json");
   const m = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const out = {};
-  for (const f of m.settings ?? []) if (f.key && f.default !== undefined) out[f.key] = String(f.default);
+  // 分中英文的默认值（{ zh, en }）取界面语言那个，和宿主一样
+  for (const f of m.settings ?? []) if (f.key && f.default !== undefined) out[f.key] = String(f.default?.[lang] ?? f.default);
   return { manifest: m, defaults: out };
 }
 
@@ -341,7 +346,7 @@ export async function openPage(dir, config = {}) {
   browser ??= startBrowser();
   const { send, listeners } = await browser;
   const abs = resolve(ROOT, dir);
-  const { manifest, defaults } = defaultsOf(abs);
+  const { manifest, defaults } = defaultsOf(abs, config.lang ?? "zh");
   const full = {
     lang: "zh", settings: {}, db: {}, files: {}, confirm: true, fetch: [], stream: [], clipboard: "", saveFileResult: null, openFileResult: [],
     fileSearch: { status: "ready", results: [] },

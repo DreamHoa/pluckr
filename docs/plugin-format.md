@@ -5,6 +5,7 @@
 > `builtin-plugins/tools`（`files`、`openPath`，整个插件十来行）；
 > 随安装包带的大插件 `plugins/translate`（自动运行、`fetch` 调外部接口、分组设置项、用基座的样式变量和深色）；
 > `plugins/calc`（`regex` 加 `exclude`、按 `where` 分自动运行区和完整页面、用 `db` 存数据）；
+> `plugins/convert`（正则由单位表生成、汇率先显示存下的再更新、`onDetach` 带走页面状态）；
 > `plugins/memo`（`files` 存一条一个文件、`saveFile` 导出、`over` 收选中的文字、用 npm 包时怎么打包）。
 
 ## 插件是什么
@@ -146,7 +147,7 @@ key 里不能带 `#`。
 ## 宿主接口 `window.helper`
 
 本软件会在插件的每个网页里自动注入 `window.helper`，插件自己的脚本一开始就能用。
-除 `onEnter` 外都返回 Promise；失败时 reject 一个 `Error`。
+除 `onEnter` 和下面写明的外都返回 Promise；失败时 reject 一个 `Error`。
 
 | 接口 | 作用 |
 |---|---|
@@ -163,6 +164,8 @@ key 里不能带 `#`。
 | `helper.openUrl(url)` | 用默认浏览器打开网址，只接受 `http://`、`https://` 开头的。本软件以管理员身份运行时，浏览器仍是普通权限 |
 | `helper.openPath(path)` | 用系统默认方式打开文件、文件夹，或启动程序（和在「运行」里输入一样，如 `"notepad.exe"`、`"C:\\资料\\报告.docx"`）。不等它打开完就返回，打不开只记日志。本软件以管理员身份运行时，打开的程序仍是普通权限 |
 | `helper.hideMainWindow()` | 藏起面板。面板一藏起来（这个接口、点别处、Esc 都算）插件就会关掉，下次唤起是新的；要留的状态存进 `db`（可以在 `onPluginOut` 里存）。独立窗口里调用只藏面板，不影响窗口 |
+| `helper.copyButton(text, options)` | 返回一个「复制」按钮（`<button>`，自己放进页面）：点了把 `text` 写进剪贴板，按钮上的字变成「已复制」，1.5 秒后换回来，宽度不变。`text` 是文字，或点的时候才算的函数（返回空就什么也不做）。`options` 都可以不写：`id`；`label` 按钮的字（默认「复制」/ Copy）；`onCopied` 复制好以后接着做的。不返回 Promise |
+| `helper.copyOnClick(element, text)` | 让一段文字点一下就复制（如划词直接出的结果）：指针变成手形、悬停提示「点击复制」，复制后旁边出一下「已复制」。`text` 同上。不返回 Promise |
 | `helper.confirm(anchor, options)` | 删除、清空这类操作前的二次确认：在控件 `anchor`（被点的按钮、被右键的那一项）旁弹出确认气泡（照 Ant Design 的 Popconfirm，和本软件设置里删除插件的一个样子）。`options`：`title` 问的那句话；`description` 补充一句（可不写）；`okText` 执行按钮的字（默认「确定」/ OK）；`danger: true` 执行按钮用红色；`buttons` 不止一个执行按钮时用，代替 `okText`：`[{ text, value, primary }]`，排在「取消」右边（例如「不保存」「保存」）；`cancelText`（默认「取消」/ Cancel）。返回 Promise：点了执行按钮是 `true`（用 `buttons` 时是那个按钮的 `value`），点「取消」、按 Esc、点气泡外面是 `null`。打开时焦点在执行按钮上，回车就执行；同一时间只开一个。不用和本软件通信，不需要等面板 |
 | `helper.outPlugin()` | 退出插件，回到打开它之前的那一页（自动运行区里调用则是收起自动运行区；独立窗口里调用是关掉窗口） |
 | `helper.setHeight(px)` | 改插件区高度，范围 40–900（自动运行区里调用改的是自动运行区的高度，默认 120；独立窗口里不管，大小由用户拉） |

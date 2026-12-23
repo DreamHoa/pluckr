@@ -30,6 +30,7 @@ test("划词打开：文字填进输入框，只交给启用了的服务，译�
   await page.click("#copy-openai");
   await page.waitFor("window.__testHost.calls.some((c) => c.method === 'copyText')");
   assert.equal((await page.calls("copyText"))[0].args, "你好，世界");
+  await page.waitFor("document.getElementById('copy-openai').textContent === '已复制'", "按钮上提示已复制");
   assert.equal((await page.calls("hideMainWindow")).length, 0, "默认「仅复制」不收起面板");
   await done(page);
 });

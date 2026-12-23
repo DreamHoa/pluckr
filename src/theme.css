@@ -161,6 +161,26 @@
   a {
     color: var(--pk-accent-text);
   }
+  /* 复制按钮（src/copy.js 的 copyButton，插件里是 helper.copyButton）：标题行、列表行里的小按钮。
+     按「复制」「已复制」里长的那个定宽：另一个字放在看不见、零高度的一行里撑宽度，换字时按钮和旁边的东西都不动 */
+  button.pk-copy {
+    flex: none;
+    padding: 0 9px;
+    font-size: var(--pk-fs-small);
+    color: var(--pk-text-muted);
+    border-color: var(--pk-line);
+  }
+  button.pk-copy[data-alt]::after {
+    content: attr(data-alt);
+    display: block;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+  }
+  /* 点一下就复制的文字（helper.copyOnClick） */
+  .pk-copyable {
+    cursor: pointer;
+  }
   /* 勾选框画成开关：<input type="checkbox" class="switch">（基座页面和插件页面共用，见 docs/plugin-format.md） */
   input.switch {
     appearance: none;
@@ -337,6 +357,19 @@
 .pk-confirm .pk-confirm-actions button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
   outline-offset: 1px;
+}
+
+/* 点文字复制后旁边的「已复制」（src/copy.js 的 copyOnClick），位置由脚本算 */
+.pk-copied {
+  position: fixed;
+  z-index: 10000;
+  padding: 2px 10px;
+  border-radius: var(--pk-radius-pill);
+  background: var(--pk-text);
+  color: var(--pk-bg);
+  font: var(--pk-fs-caption) / 1.5 var(--pk-font);
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* Windows 关掉了「动画效果」时，插件页面里的卡片也不放动画（本软件自己的页面见下一条） */

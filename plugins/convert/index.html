@@ -1,0 +1,259 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>换算</title>
+    <!-- 颜色、字体、按钮和输入框的默认样子由本软件注入（--pk-* 变量，见 docs/plugin-format.md），深浅色跟着变 -->
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        font-variant-numeric: tabular-nums;
+      }
+      [hidden] {
+        display: none !important;
+      }
+
+      /* ── 划词后自动显示的一条：和计算稿纸的一样：原文靠左、结果靠右，同一个字号，
+         结果用加粗和蓝色突出；放不下时结果换到下一行 ── */
+      #bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        column-gap: 12px;
+        padding: 12px 14px;
+        box-sizing: border-box;
+        font-size: var(--pk-fs-title);
+      }
+      /* 一边两行：数字和代码，下面小字是货币名称（单位只有上面一行） */
+      #bar .name {
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      /* 金额太长、结果换到第二行时：名称跟在代码后面，两行写完 */
+      #bar.wrapped :is(.main, .name) {
+        display: inline;
+      }
+      #bar.wrapped .name {
+        margin-left: 6px;
+      }
+      #bar.wrapped .eq {
+        display: none;
+      }
+      #bar .from {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      #bar .eq,
+      #bar .old {
+        color: var(--pk-text-muted);
+      }
+      #bar .to {
+        margin-left: auto;
+        text-align: right;
+        white-space: nowrap;
+      }
+      #bar .result {
+        font-weight: 700;
+        color: var(--pk-accent-text);
+      }
+      #bar .old {
+        flex-basis: 100%;
+        text-align: right;
+        font-size: var(--pk-fs-caption);
+      }
+      #bar .error {
+        margin-left: auto;
+        color: var(--pk-danger);
+      }
+
+      /* ── 换算页：左边类别，右边这一类的单位全部列出，改任意一行，其余跟着变 ── */
+      #page {
+        display: flex;
+        height: 100%;
+      }
+      #kinds {
+        width: 132px;
+        flex: none;
+        box-sizing: border-box;
+        padding: 8px 6px;
+        overflow-y: auto;
+        border-right: 1px solid var(--pk-line);
+        background: var(--pk-bg-soft);
+      }
+      #kinds button {
+        display: block;
+        width: 100%;
+        padding: 6px 10px;
+        text-align: left;
+        border: none;
+        border-radius: var(--pk-radius);
+        background: none;
+      }
+      #kinds button:hover,
+      #kinds button.on {
+        background: var(--pk-hover);
+      }
+      #kinds button.on {
+        color: var(--pk-accent-text);
+      }
+      #main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      #rows {
+        flex: 1;
+        overflow-y: auto;
+        padding: 8px 12px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 10px;
+        border-radius: var(--pk-radius);
+        cursor: pointer;
+      }
+      .row:hover {
+        background: var(--pk-bg-soft);
+      }
+      .row.on {
+        background: var(--pk-hover);
+      }
+      /* 点它就在这一行输入。大字是代码、缩写，下面小字是名称 */
+      .row .unit {
+        flex: none;
+        padding: 0 4px;
+        border: none;
+        border-radius: var(--pk-radius-sm);
+        background: none;
+        text-align: left;
+        line-height: 18px;
+      }
+      .row .name {
+        font-size: var(--pk-fs-caption);
+        line-height: 16px;
+        color: var(--pk-text-muted);
+      }
+      /* 结果：点一下复制，和计算稿纸里的结果一个样子 */
+      .row .value {
+        margin-left: auto;
+        min-width: 0;
+        padding: 1px 4px;
+        border: none;
+        border-radius: var(--pk-radius-sm);
+        background: none;
+        color: var(--pk-accent-text);
+        font-size: var(--pk-fs-subtitle);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row .value:hover {
+        background: var(--pk-hover);
+      }
+      .row input {
+        flex: 1;
+        min-width: 0;
+        padding: 0 4px;
+        border: none;
+        border-radius: 0;
+        outline: none;
+        background: none;
+        text-align: right;
+        text-overflow: ellipsis;
+        font-size: var(--pk-fs-subtitle);
+        font-weight: 700;
+      }
+      #menu {
+        position: fixed;
+        z-index: 10;
+        padding: 4px;
+        border: 1px solid var(--pk-line);
+        border-radius: var(--pk-radius);
+        background: var(--pk-bg);
+        box-shadow: var(--pk-shadow-popup);
+      }
+      #menu button {
+        min-width: 88px;
+        text-align: left;
+        border: none;
+        border-radius: var(--pk-radius-sm);
+        background: none;
+      }
+      #menu button:hover {
+        background: var(--pk-hover);
+      }
+      #foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+        padding: 6px 12px 8px;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
+      #foot select {
+        flex: none;
+        /* 宽度跟着选中的那一项走；不认 field-sizing 的旧 WebView2 按最长的一项，不超过上限 */
+        field-sizing: content;
+        max-width: 190px;
+        padding: 4px 8px;
+        font-size: var(--pk-fs-small);
+      }
+      #foot label {
+        flex: none;
+        margin-left: auto;
+      }
+      #note {
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #note.error {
+        color: var(--pk-danger);
+      }
+
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        padding: 4px 12px;
+        border-radius: var(--pk-radius);
+        background: var(--pk-text);
+        color: var(--pk-bg);
+        font-size: var(--pk-fs-small);
+        white-space: nowrap;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bar" hidden></div>
+
+    <div id="page" hidden>
+      <div id="kinds"></div>
+      <div id="main">
+        <div id="rows"></div>
+        <div id="foot" hidden>
+          <select id="add"></select>
+          <label for="source"></label>
+          <select id="source"></select>
+          <span id="note"></span>
+        </div>
+      </div>
+    </div>
+    <div id="menu" hidden><button id="menu-remove"></button></div>
+    <div id="toast" hidden></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

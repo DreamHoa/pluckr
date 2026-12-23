@@ -85,6 +85,7 @@ pub fn start(app: AppHandle) {
                 hide(&app);
                 continue;
             }
+            wake(&app);
             let sel = grab(&app, from_keyboard);
             // 只记个数，不记文字和路径
             let ms = pressed.elapsed().as_millis();
@@ -97,6 +98,14 @@ pub fn start(app: AppHandle) {
             open(&app, sel, None);
         }
     });
+}
+
+/// 唤起键按下后、取选中文字之前调：取文字要等模拟复制（约 0.1 秒），这段时间先让藏着的网页醒过来。
+/// 面板藏久了（内存目标降过、或系统内存紧张时被换出），网页的内存要按页读回来；放在取文字的同时做，
+/// 等内容到了，排版、显示走的就是已经读回来的内存。网页收到 panel-wake 只量一下页面，碰一遍事件和排版那几条路
+fn wake(app: &AppHandle) {
+    memory::restore(app);
+    let _ = app.emit_to(LABEL, "panel-wake", ());
 }
 
 /// 唤起键按下了（鼠标钩子回调里也会调：只往通道里放一个值，马上返回）

@@ -30,20 +30,6 @@
       .muted {
         color: var(--pk-text-muted);
       }
-      button.copy {
-        min-width: 60px;
-        font-size: var(--pk-fs-small);
-        padding: 3px 12px;
-      }
-      /* 复制按钮按「复制」「已复制」里长的那个定宽：另一个字放在看不见、零高度的一行里撑宽度，换字时按钮和同一列的按钮都不变宽 */
-      button.copy[data-alt]::after {
-        content: attr(data-alt);
-        display: block;
-        height: 0;
-        overflow: hidden;
-        visibility: hidden;
-      }
-
       /* 主视图：整体居中，内容多（150% 缩放）时可滚动 */
       #ps-main {
         flex: 1;
@@ -301,11 +287,8 @@
         font-size: var(--pk-fs-small);
         user-select: text;
       }
-      #ps-sub li button.copy {
-        min-width: 0;
+      #ps-sub li button.pk-copy {
         margin: 0 10px 0 6px;
-        padding: 0 8px;
-        font-size: var(--pk-fs-caption);
         vertical-align: baseline;
       }
     </style>
@@ -365,8 +348,6 @@
         ip: L("备用地址", "Backup address"),
         key: L("密钥", "Key"),
         dir: L("保存到", "Save to"),
-        copy: L("复制", "Copy"),
-        copied: L("已复制", "Copied"),
         copyLink: L("复制链接", "Copy link"),
         open: L("打开", "Open"),
         back: L("返回", "Back"),
@@ -415,17 +396,7 @@
         return box.firstElementChild;
       };
 
-      // 复制按钮：点了把 text 写进剪贴板，按钮上短暂显示「已复制」
-      function copyBtn(id, text, label = T.copy) {
-        const b = el("button", { id, className: "copy", textContent: label });
-        b.dataset.alt = T.copied;
-        b.onclick = async () => {
-          await helper.copyText(text);
-          b.textContent = T.copied;
-          setTimeout(() => (b.textContent = label), 1500);
-        };
-        return b;
-      }
+      const copyBtn = (id, text, label) => helper.copyButton(text, { id, label });
 
       // 二维码画成 SVG：每个黑格一段 "Mx,yh1v1h-1z"（坐标含 4 格白边，二维码规范要求的静区）。
       // 每格取整数像素（约 140 像素见方），格子边缘才齐，不糊
@@ -517,7 +488,9 @@
         if (s.ip) row(T.ip, val("ps-ip", `${s.ip}:${s.port}`), copyBtn("ps-ip-copy", `${s.ip}:${s.port}`));
         else row(T.ip, val("ps-ip", T.noNet, false, true));
         row(T.key, val("ps-key", s.key), copyBtn("ps-key-copy", s.key), tipIcon("ps-key-tip", "warn", T.security));
-        const open = el("button", { id: "ps-dir-open", className: "copy", textContent: T.open });
+        // 和同一列的复制按钮一个样子、一样宽
+        const open = el("button", { id: "ps-dir-open", className: "pk-copy", textContent: T.open });
+        open.dataset.alt = L("已复制", "Copied");
         open.onclick = () => helper.openPath(s.saveDir);
         row(T.dir, val("ps-dir", s.saveDir, false), open);
 

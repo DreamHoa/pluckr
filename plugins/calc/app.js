@@ -47,10 +47,7 @@ function showBar(text) {
   expr.append(span("eq", " ="));
   expr.title = text.trim();
   const out = r.error ? span("error", r.error) : span("result value", format(r.value));
-  if (!r.error) {
-    out.title = L("点击复制", "Click to copy");
-    out.onclick = () => copy(r.value);
-  }
+  if (!r.error) helper.copyOnClick(out, plain(r.value));
   bar.replaceChildren(expr, out);
   bar.hidden = false;
   // 算式太长时换行，自动运行区的高度跟着内容走
@@ -159,8 +156,7 @@ function render() {
       if (r?.error) row.append(span("error", r.error));
       else if (r) {
         const v = span("value", `= ${format(r.value)}`);
-        v.title = L("点击复制", "Click to copy");
-        v.onclick = () => copy(r.value);
+        helper.copyOnClick(v, plain(r.value));
         row.append(v);
       }
       return row;
@@ -441,11 +437,6 @@ function span(cls, text) {
   el.className = cls;
   el.textContent = text;
   return el;
-}
-
-async function copy(value) {
-  await helper.copyText(plain(value));
-  toast(L(`已复制 ${plain(value)}`, `Copied ${plain(value)}`));
 }
 
 let toastTimer;

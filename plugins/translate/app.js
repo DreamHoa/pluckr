@@ -157,12 +157,10 @@ function el(tag, attrs = {}, ...children) {
 
 // 复制：默认只复制、面板留着（要收起点别处就行）。
 // 只有翻译结果的复制按钮照设置里的「复制按钮」走（选了「复制后关闭面板」就收起面板，独立窗口里是关掉窗口）；词典、拼写纠正的复制不受它管
-async function copy(text, followSetting = false) {
-  await helper.copyText(text);
-  if (followSetting && settings.copyAction === "hide") where === "window" ? helper.outPlugin() : helper.hideMainWindow();
+function copyButton(text, id, followSetting) {
+  const close = () => settings.copyAction === "hide" && (where === "window" ? helper.outPlugin() : helper.hideMainWindow());
+  return helper.copyButton(text, { id, onCopied: followSetting ? close : undefined });
 }
-const copyButton = (getText, followSetting, id) =>
-  el("button", { id, onclick: () => copy(getText(), followSetting) }, L("复制", "Copy"));
 
 // 贴回：把译文贴进唤起面板前的那个窗口（那里选中着原文就是替换它），面板收起。独立窗口里没有「原来的窗口」，不给这个按钮
 const pasteButton = (text, id) =>
@@ -199,8 +197,8 @@ function showFix(typed, fixed) {
   const letters = (list) =>
     list.map((x) => (x.missing ? el("span", { class: "bad", title: L("此处缺少字母", "Missing letter") }, "‸") : x.bad ? el("span", { class: "bad" }, x.ch) : x.ch));
   const word = el("span", { class: "typed" }, ...letters(m.typed));
-  const right = el("button", { class: "fixed", title: L("点击复制", "Click to copy") }, ...letters(m.fixed));
-  right.onclick = () => copy(fixed);
+  const right = el("button", { class: "fixed" }, ...letters(m.fixed));
+  helper.copyOnClick(right, fixed);
   results.append(el("div", { class: "fix" }, L("拼写纠正", "Corrected"), word, "→", right));
 }
 
@@ -226,7 +224,7 @@ function showCards(cards) {
           { class: "head" },
           el("b", {}, c.word),
           c.phonetic ? el("span", { class: "phonetic" }, `/${c.phonetic}/`) : null,
-          el("span", { class: "actions" }, speakButton(c.word), copyButton(() => c.meanings.join("\n"), false, `copy-dict-${i}`)),
+          el("span", { class: "actions" }, speakButton(c.word), copyButton(c.meanings.join("\n"), `copy-dict-${i}`)),
         ),
         c.note ? el("div", { class: "note" }, c.note) : null,
         el("div", { class: "out" }, c.meanings.join("\n")),
@@ -258,7 +256,7 @@ function serviceBlock(id, name, bar) {
     done(text) {
       body.className = "out";
       body.textContent = text;
-      actions.append(...[pasteButton(text, `paste-${id}`), copyButton(() => text, true, `copy-${id}`)].filter(Boolean));
+      actions.append(...[pasteButton(text, `paste-${id}`), copyButton(text, `copy-${id}`, true)].filter(Boolean));
     },
     fail(message) {
       body.className = "error";

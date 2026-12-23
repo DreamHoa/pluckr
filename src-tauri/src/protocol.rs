@@ -28,6 +28,7 @@ use tauri::http::{Request, Response, StatusCode};
 /// fetchStream：父页面在最后的答复之前，先用同一个 id 发若干条带 chunk 的消息，每条交给调用时给的 onChunk。
 /// helper.lang：打开页面时的界面语言（"zh" / "en"），见 sdk()。
 /// helper.confirm：确认气泡，和基座页面同一份 src/popup.js（放在自己的作用域里，去掉 export 见 sdk()）。
+/// helper.copyButton、helper.copyOnClick：复制的统一做法，src/copy.js，同样放在自己的作用域里。
 /// helper.fileSearch.iconUrl：文件图标的 fileicon 地址（lib.rs 注册），按插件页面自己的地址认 Windows（http://）还是别的系统，
 /// 和面板里 src/FeatureIcon.svelte 用 convertFileSrc 拼出来的一样。
 /// 接口说明只写在 docs/plugin-format.md。
@@ -37,7 +38,9 @@ const SDK: &str = concat!(
     "</style>",
     "<script>(()=>{const popup=(()=>{",
     include_str!("../../src/popup.js"),
-    "\nreturn {confirmPopup};})();",
+    "\nreturn {confirmPopup};})();const copy=(()=>{",
+    include_str!("../../src/copy.js"),
+    "\nreturn {copyButton,copyOnClick};})();",
     r#"let seq=0;const pending=new Map();let enterCb=null,lastEnter=null,detachCb=null;const outCbs=[],saveCbs=[];
 window.addEventListener("message",(e)=>{if(e.source!==window.parent)return;const m=e.data;if(!m||m.__helper!==1)return;
 if(m.event==="enter"){lastEnter=m.payload;if(enterCb)enterCb(lastEnter);return;}
@@ -48,7 +51,7 @@ if(!pending.has(m.id))return;const p=pending.get(m.id);if("chunk" in m){p.onChun
 m.ok?p.resolve(m.result):p.reject(new Error(m.error));});
 const call=(method,args={},onChunk)=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject,onChunk});
 window.parent.postMessage({__helper:1,id,method,args},"*");});
-document.documentElement.lang="__PLUCKR_LANG__";window.helper={lang:"__PLUCKR_LANG__",confirm:(anchor,opts)=>popup.confirmPopup(anchor,opts),onEnter:(cb)=>{enterCb=cb;if(lastEnter)cb(lastEnter);},onPluginOut:(cb)=>{outCbs.push(cb);},onSave:(cb)=>{saveCbs.push(cb);},onDetach:(cb)=>{detachCb=cb;},
+document.documentElement.lang="__PLUCKR_LANG__";window.helper={lang:"__PLUCKR_LANG__",confirm:(anchor,opts)=>popup.confirmPopup(anchor,opts),copyButton:copy.copyButton,copyOnClick:copy.copyOnClick,onEnter:(cb)=>{enterCb=cb;if(lastEnter)cb(lastEnter);},onPluginOut:(cb)=>{outCbs.push(cb);},onSave:(cb)=>{saveCbs.push(cb);},onDetach:(cb)=>{detachCb=cb;},
 readClipboard:()=>call("readClipboard"),copyText:(text)=>call("copyText",{text}),pasteText:(text)=>call("pasteText",{text}),
 hideMainWindow:()=>call("hideMainWindow"),outPlugin:()=>call("outPlugin"),setHeight:(height)=>call("setHeight",{height}),
 getSettings:()=>call("getSettings"),getFeatures:()=>call("getFeatures"),setFeatures:(features)=>call("setFeatures",{features}),openSettings:()=>call("openSettings"),scrollMode:()=>call("scrollMode"),openUrl:(url)=>call("openUrl",{url}),openPath:(path)=>call("openPath",{path}),fetch:(url,options={})=>call("fetch",{...options,url}),fetchStream:(url,options,onChunk)=>call("fetchStream",{...options,url},onChunk),
@@ -172,7 +175,7 @@ pub fn inject_sdk(html: &str) -> String {
 }
 
 /// SDK 里填上当前界面语言（helper.lang，插件按它挑自己页面上的字；页面的 lang 属性也跟着，中文字体选得对）；
-/// popup.js 是给基座页面 import 的模块，塞进普通脚本前去掉 export
+/// popup.js、copy.js 是模块的写法，塞进普通脚本前去掉 export
 fn sdk() -> String {
     SDK.replace("__PLUCKR_LANG__", crate::i18n::lang()).replace("export function ", "function ")
 }

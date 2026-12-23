@@ -19,6 +19,8 @@ test("自动运行区：算式 = 结果，点结果复制（不带千分位）�
   await page.click("#bar .result");
   await page.waitFor("window.__testHost.calls.some((c) => c.method === 'copyText')");
   assert.equal((await page.calls("copyText"))[0].args, "10118");
+  await page.waitFor("document.querySelector('.pk-copied')?.textContent === '已复制'", "旁边提示已复制");
+  assert.equal(await page.eval("new Set(['.expr', '.result'].map((s) => getComputedStyle(document.querySelector('#bar ' + s)).fontSize)).size"), 1, "算式和结果同一个字号");
   await done(page);
 });
 

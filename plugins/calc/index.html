@@ -17,30 +17,28 @@
       }
 
       /* ── 划词自动算：面板顶部一条 ── */
-      /* 算式靠左、结果靠右，上下居中对齐（字号不同，按基线对齐时结果像往上跳）；放不下时结果换到下一行、仍靠右 */
+      /* 算式靠左、结果靠右，同一个字号，结果用加粗和蓝色突出（和稿纸里的结果、换算的划词条一样）；放不下时结果换到下一行、仍靠右 */
       #bar {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        column-gap: 12px;
-        padding: 12px 16px;
+        column-gap: 8px;
+        padding: 12px 14px;
         box-sizing: border-box;
+        font-size: var(--pk-fs-title);
         font-variant-numeric: tabular-nums;
       }
       #bar .expr {
         min-width: 0;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
-        font-size: var(--pk-fs-title);
       }
       #bar .result {
-        margin-left: auto;
-        font-size: var(--pk-fs-display);
+        margin: 0 -4px 0 auto; /* 悬停底色两边各多 4px，数字本身仍和右边对齐 */
         font-weight: 700;
-        color: var(--pk-text);
+        color: var(--pk-accent-text);
       }
       #bar .error {
-        font-size: var(--pk-fs-subtitle);
         color: var(--pk-danger);
       }
       /* 运算符：亮青蓝色加粗，和数字区分；= 淡一点 */
@@ -151,7 +149,6 @@
         text-overflow: ellipsis;
       }
       .value {
-        cursor: pointer;
         color: var(--pk-accent-text);
         border-radius: var(--pk-radius-sm);
         padding: 1px 4px;

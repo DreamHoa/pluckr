@@ -142,6 +142,9 @@
     });
   });
 
+  // 唤起键刚按下、Rust 还在取选中文字时发来：量一下页面，让藏久了的网页先把内存读回来（见 panel.rs 的 wake）
+  listen("panel-wake", () => main?.getBoundingClientRect());
+
   // 面板一藏起来（点别处、Esc、再按唤起键、插件让它藏），Rust 都会发 panel-hidden：统一在这里清空，
   // 下次唤起一定是新的；打开的插件、自动运行区也跟着卸掉，释放内存
   listen("panel-hidden", closeAll);

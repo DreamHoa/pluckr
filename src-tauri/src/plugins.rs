@@ -1421,6 +1421,7 @@ mod tests {
             // 翻译排在前面导入，也不影响：正则命中的排在 over 前面
             parse(include_str!("../../plugins/translate/plugin.json")).unwrap(),
             parse(include_str!("../../plugins/calc/plugin.json")).unwrap(),
+            parse(include_str!("../../plugins/convert/plugin.json")).unwrap(),
             parse(include_str!("../../builtin-plugins/web-search/plugin.json")).unwrap(),
         ];
         let pick_with = |text: &str, saved: &Saved| pick_auto(&match_text(&list, &[], text), saved).map(|h| format!("{}/{}", h.plugin_id, h.code));
@@ -1430,6 +1431,15 @@ mod tests {
         assert_eq!(pick("28*325+1231-213=").as_deref(), Some("calc/calc"));
         assert_eq!(pick("28*325+1231-213").as_deref(), Some("calc/calc"));
         assert_eq!(pick(" went. ").as_deref(), Some("translate/dict"));
+        // 带单位、货币的直接换算（这里也验证生成的正则在 Rust 里能用）
+        for t in ["100美元", "US$1,299.00", "¥5000", "5kg", "72°F", "5'10\"", "20×30×40 cm", "1米75", "3½ cups", "５公斤"] {
+            assert_eq!(pick(t).as_deref(), Some("convert/convert"), "{t}");
+        }
+        // 干扰数据：像单位、货币但不是；没有单位的归计算
+        for t in ["5G", "3C", "20K", "500 GB", "PHP 8", "CAD 2024", "5 apples", "3 in 1"] {
+            assert_eq!(pick(t), None, "{t}");
+        }
+        assert_eq!(pick("1920x1080").as_deref(), Some("calc/calc"));
         assert_eq!(pick("The weather is nice"), None);
         assert_eq!(pick("苹果"), None, "中文不自动");
         // 干扰数据：日期不是算式；两个词不是单词

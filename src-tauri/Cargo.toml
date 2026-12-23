@@ -1,7 +1,7 @@
 [package]
 name = "pluckr"
 # 软件的版本以 package.json 为准（tauri.conf.json 指向它），这里只是 Rust 包自己的版本，升级时跟着改
-version = "1.0.0"
+version = "1.1.0-beta.1"
 edition = "2024"
 license = "GPL-3.0-only"
 

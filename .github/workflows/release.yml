@@ -155,4 +155,6 @@ jobs:
 
           \`Pluckr_${VERSION}_android.apk\` 是安卓手机互传 App，电脑端也提供下载。
           EOF
-          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "Pluckr $VERSION" --notes-file notes.md
+          # 版本带「-」的是测试版（如 1.1.0-beta.1）：标成 Pre-release，不会成为 Latest
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --draft $pre --verify-tag --title "Pluckr $VERSION" --notes-file notes.md

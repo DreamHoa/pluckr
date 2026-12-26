@@ -17,7 +17,8 @@
 <link rel="stylesheet" href="style.css">
 <script>
   // 语言：链接里的 ?lang= > 记住的 > 浏览器语言；文字成对写（.en / .zh），按 <html lang> 显示一种
-  document.documentElement.lang = new URLSearchParams(location.search).get("lang") || localStorage.getItem("lang") || (/^zh/i.test(navigator.language) ? "zh" : "en");
+  // 只有这两种：zh-CN 这类算中文，其余都算英文
+  document.documentElement.lang = /^zh/i.test(new URLSearchParams(location.search).get("lang") || localStorage.getItem("lang") || navigator.language) ? "zh" : "en";
 </script>
 </head>
 <body>

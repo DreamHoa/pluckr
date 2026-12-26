@@ -160,6 +160,25 @@
       Pop $0
     ${EndIf}
     DeleteRegKey HKLM64 "${PLUCKR_KEY}"
+    ; 系统通知登记的软件名（toast.rs）
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
     !insertmacro PluckrFirewallRemove
+  ${EndIf}
+!macroend
+
+; 卸载完再看一眼主程序删掉没有：刚装好就卸载时，杀毒软件可能正在扫描它、短时间占着，模板只删一次、删不掉也不说，
+; 文件和安装文件夹就留下了。隔一会儿再删，最多等 5 秒，还不行就等重启时删。覆盖安装时带 /UPDATE 跑的不管
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $1 0
+    ${Do}
+      Sleep 250
+      IntOp $1 $1 + 1
+      Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+      ${IfThen} $1 >= 20 ${|} ${ExitDo} ${|}
+    ${LoopWhile} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    Delete /REBOOTOK "$INSTDIR\${MAINBINARYNAME}.exe"
+    RMDir /REBOOTOK "$INSTDIR"
   ${EndIf}
 !macroend

@@ -1,6 +1,6 @@
 ; Pluckr 自己的安装模板（tauri.conf.json → bundle.windows.nsis.template）。
 ; 原文是 Tauri 打包器自带的模板：tauri-apps/tauri 仓库，标签 tauri-bundler-v2.10.4（@tauri-apps/cli 2.12.4 用的就是它），
-; crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi。改了六处，搜 [pluckr]：
+; crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi。改了七处，搜 [pluckr]：
 ; 1. 已经装过时不再显示「安装前卸载 / 不卸载」那一页，一律直接覆盖安装。
 ;    原因：旧升新时那一页默认选的是「安装前卸载」，会带界面运行旧的卸载程序（上面有「删除应用数据」的勾），还会把开机自启清掉。
 ; 2、3. 跳过只有一个「下一步」的欢迎页；装完自动跳到完成页，不停在进度页等点「下一步」。
@@ -11,6 +11,7 @@
 ;    白底，左上角软件图标、名称和版本，按钮都是 Windows 原生控件。选项页（安装位置、文件搜索）代替原来的选择组件页和目录页；
 ;    进度页还是 NSIS 的 MUI_PAGE_INSTFILES，只在显示时改样子；完成页自己画。页眉、「Nullsoft Install System」字样不显示。
 ;    代码在文件后面「[pluckr] 安装界面」一节。
+; 7. 已经装着时，这次一律装到原来的位置，见 PluckrKeepLocation。
 ; 升级 Tauri 时：拿新版本的模板原文和这份对一遍，把这几处改动搬过去。
 
 Unicode true
@@ -91,6 +92,7 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var PluckrLocked   ; 1 = 已经装着，安装位置不能改（PluckrKeepLocation）
 
 Name "${PRODUCTNAME}"
 ; [pluckr] 不显示「Nullsoft Install System」字样（原文是 BrandingText "${COPYRIGHT}"，没写版权时 NSIS 会填自己的名字）
@@ -507,6 +509,18 @@ LangString choowHowToInstall 0 ""
   Pop $0
 !macroend
 
+; [pluckr] 已经装着（记着的位置里还有主程序）就只能覆盖原来那份：换个位置再装一份的话，旧的那份和指向它的 Everything 服务
+; 没有卸载入口，会一直留着。要换位置先卸载。照 Inno Setup 的 DisableDirPage=auto（VS Code 等用它，已经装过时不再问位置）
+Function PluckrKeepLocation
+  StrCpy $PluckrLocked 0
+  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $4 != ""
+  ${AndIf} ${FileExists} "$4\${MAINBINARYNAME}.exe"
+    StrCpy $INSTDIR $4
+    StrCpy $PluckrLocked 1
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   !insertmacro PluckrPickLanguage
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -554,6 +568,8 @@ Function .onInit
     Call RestorePreviousInstallLocation
   ${EndIf}
 
+  ; [pluckr] 已经装着就用原来的位置，命令行的 /D= 也不例外
+  Call PluckrKeepLocation
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
@@ -1022,6 +1038,10 @@ Function PkOptionsShow
   IntOp $R7 $PkW96 - 98
   !insertmacro PkCtl nsd BUTTON 0x50010000 0 $R7 144 74 28 "$(pkBrowse)" $PkFontN -
   ${NSD_OnClick} $R0 PkBrowse
+  ${If} $PluckrLocked = 1
+    SendMessage $PkDirEdit ${EM_SETREADONLY} 1 0
+    EnableWindow $R0 0
+  ${EndIf}
   !insertmacro PkCtl nsd BUTTON 0x50010003 0 24 188 $R5 20 "$(pluckrFileSearch)" $PkFontN 1A1A1A
   StrCpy $PkFileSearchBox $R0
   SectionGetFlags ${SecFileSearch} $0

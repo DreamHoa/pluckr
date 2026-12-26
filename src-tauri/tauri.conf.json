@@ -28,7 +28,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' plugin: http://*.localhost; frame-src plugin: http://*.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' plugin: http://*.localhost; frame-src plugin: http://*.localhost; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {

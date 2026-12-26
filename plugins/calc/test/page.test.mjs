@@ -30,7 +30,7 @@ test("稿纸：一行一个算式出结果，回车后那行排版；草稿停 0
   await page.type("1+2");
   await page.key("Enter");
   await page.type("3200/3");
-  await page.waitFor("document.getElementById('results').textContent.includes('= 1,066.66666667')");
+  await page.waitFor("document.getElementById('results').textContent.includes('= 1,066.6666666667')");
   assert.ok((await page.text("#results")).includes("= 3"));
   assert.equal(await page.eval("document.getElementById('dirty').hidden"), false, "显示未保存");
   await page.waitFor("window.__db.get('draft')?.text === '1 + 2\\n3200/3'", "回车后那行排版，草稿存进 db", 1500);

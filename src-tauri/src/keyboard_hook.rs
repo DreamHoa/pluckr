@@ -121,10 +121,11 @@ pub fn stop_recording() {
     }
 }
 
-pub fn set_forced(table: Vec<(u8, u16, u32)>) {
+/// 换掉强制接管表，按需要装、卸钩子。装不上返回原因；表留着，之后再有录入或改设置时会再装一次，装上就生效
+pub fn set_forced(table: Vec<(u8, u16, u32)>) -> Result<(), String> {
     crate::log!(Debug, "强制接管表：{table:?}（修饰键位, 键码, 快捷键编号）");
     *FORCED.lock().unwrap() = table;
-    let _ = refresh();
+    refresh()
 }
 
 /// 录到组合或取消：告诉设置窗口（None = 取消）。只发第一次
@@ -135,12 +136,13 @@ fn finish_recording(app: &AppHandle, combo: Option<String>) {
     }
 }
 
-/// 按现在的需要装上或卸下钩子
+/// 按现在的需要装上或卸下钩子。需不需要在拿到 HOOK_THREAD 以后才算：先算好再等锁的话，等的时候别处刚写进新的接管表，
+/// 钩子仍会按旧的「不需要」被卸掉。锁的先后固定是 HOOK_THREAD → FORCED（别处拿 FORCED 时都不再等 HOOK_THREAD）
 fn refresh() -> Result<(), String> {
+    let mut tid = HOOK_THREAD.lock().unwrap();
     let need = RECORDING.load(Relaxed)
         || !FORCED.lock().unwrap().is_empty()
         || SWALLOWED.iter().any(|b| b.load(Relaxed));
-    let mut tid = HOOK_THREAD.lock().unwrap();
     if need && *tid == 0 {
         *tid = crate::win_hook::install(WH_KEYBOARD_LL, hook_proc, &SEEN)?;
         crate::log!(Info, "键盘钩子装上（线程 {}，录入中 {}）", *tid, RECORDING.load(Relaxed));

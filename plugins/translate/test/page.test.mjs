@@ -97,6 +97,62 @@ test("一次一家：只问选中的那家；点别的卡片才问那家，换�
   await done(page);
 });
 
+test("流式翻译中途服务报错：半截译文换成服务给的原因，没有复制按钮", { skip }, async () => {
+  const chunks = [...sse("前半句").slice(0, 1), `data: ${JSON.stringify({ error: { message: "rate limit exceeded" } })}\n\n`];
+  const page = await openPage("plugins/translate", { settings: SETTINGS, stream: [{ match: "llm.test", chunks }] });
+  await page.enter({ code: "translate", text: "Hello", type: "over", where: "panel" });
+  await page.waitFor("document.querySelector('#results .error')", "报错");
+  assert.equal(await page.text("#results .error"), "HTTP 200：rate limit exceeded");
+  assert.ok(!(await page.text("#results")).includes("前半句"));
+  assert.equal(await page.eval("document.getElementById('copy-openai')"), null);
+  await done(page);
+});
+
+test("到了输出长度上限：译文照给、能复制，下面说一声不完整；翻完的没有这句", { skip }, async () => {
+  const stop = (finish_reason) => [...sse("前半句").slice(0, 1), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason }] })}\n\n`, "data: [DONE]\n\n"];
+  for (const [reason, note] of [["length", "译文不完整：已达到模型的输出长度上限"], ["stop", null]]) {
+    const page = await openPage("plugins/translate", { settings: SETTINGS, stream: [{ match: "llm.test", chunks: stop(reason) }] });
+    await page.enter({ code: "translate", text: "Hello", type: "over", where: "panel" });
+    await page.waitFor("document.querySelector('#copy-openai')", "翻完了");
+    assert.equal(await page.text("#results .out"), "前半句");
+    assert.equal(await page.text("#results .cut"), note);
+    await done(page);
+  }
+});
+
+test("独立窗口开着时再打开：没有新文字就留着输入和译文，有新文字才换", { skip }, async () => {
+  for (const layout of ["all", "tabs"]) {
+    const page = await openPage("plugins/translate", { settings: { ...SETTINGS, layout }, stream: STREAM });
+    await page.enter({ code: "translate", text: "Hello", type: "over", where: "window" });
+    await page.waitFor("document.getElementById('copy-openai')", "翻译收完");
+    await page.focus("#text");
+    await page.type(" again"); // 改了还没翻
+    for (const payload of [{ text: "翻译", type: "keyword" }, { text: "", type: "direct" }]) {
+      await page.enter({ code: "translate", where: "window", ...payload });
+      assert.equal(await page.eval("document.getElementById('text').value"), "Hello again", payload.type);
+      assert.ok((await page.text("#results")).includes("你好，世界"), "译文还在");
+      assert.ok(await page.eval("!!document.getElementById('copy-openai')"), "复制按钮还在");
+      assert.equal((await requests(page)).length, 1, "不重发");
+    }
+    await page.enter({ code: "translate", text: "Good night", type: "over", where: "window" });
+    assert.equal(await page.eval("document.getElementById('text').value"), "Good night");
+    await page.waitFor("window.__testHost.calls.filter((c) => c.method === 'fetchStream').length === 2", "新文字照常翻");
+    await done(page);
+  }
+});
+
+test("独立窗口开着时从翻译换成查词典：输入留着，译文和服务卡片收掉", { skip }, async () => {
+  const page = await openPage("plugins/translate", { settings: { ...SETTINGS, layout: "tabs" }, stream: STREAM });
+  await page.enter({ code: "translate", text: "Hello", type: "over", where: "window" });
+  await page.waitFor("document.getElementById('copy-openai')", "翻译收完");
+  await page.enter({ code: "dict", text: "词典", type: "keyword", where: "window" });
+  assert.equal(await page.eval("document.getElementById('text').value"), "Hello");
+  assert.equal(await page.text("#results"), "");
+  assert.equal(await page.eval("document.getElementById('tabs').hidden"), true);
+  assert.equal((await requests(page)).length, 1);
+  await done(page);
+});
+
 test("没启用任何服务：提示去设置里启用，不发请求", { skip }, async () => {
   const page = await openPage("plugins/translate", { settings: { openaiOn: "false" } });
   await page.enter({ code: "translate", text: "Hello", type: "over", where: "panel" });

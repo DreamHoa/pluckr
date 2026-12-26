@@ -31,6 +31,9 @@ export function result(q, unit, rate) {
   return { unit, text: join(values.map((v) => group(v, digits(v))), q.shape), copy: join(values.map(String), q.shape) };
 }
 
+/** 带进换算页输入框的数：不四舍五入，小数只留 12 位有效数字去掉浮点数的尾巴，整数照原样；不带千分位，也不写成科学计数法 */
+export const exact = (q) => join(q.values.map((v) => v.toLocaleString("en-US", { useGrouping: false, maximumSignificantDigits: Number.isSafeInteger(v) ? 16 : 12 })), q.shape);
+
 /** 身高这样的长度另给一个 5′10″ 的写法；别的返回 null */
 export function feetInches(q) {
   if (q.kind !== "length" || q.shape !== "single" || !["cm", "m"].includes(q.unit)) return null;

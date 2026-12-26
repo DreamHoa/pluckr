@@ -34,10 +34,20 @@ export function copyButton(text, { id = "", label = word("复制", "Copy"), onCo
 
 let tip = null; // 正显示着的「已复制」，同一时间只有一个
 
-/** 让 el 点一下就复制。提示放在它左边，左边放不下放右边 */
+/** 让 el 点一下就复制，键盘 Tab 到它按回车或空格也一样。提示放在它左边，左边放不下放右边 */
 export function copyOnClick(el, text) {
   el.classList.add("pk-copyable");
   el.title = word("点击复制", "Click to copy");
+  // 按钮自己就能 Tab 到、按回车和空格就是点击；别的元素（span 等）照着补上
+  if (el.tagName !== "BUTTON") {
+    el.role = "button";
+    el.tabIndex = 0;
+    el.onkeydown = (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault(); // 空格不滚动页面
+      if (!e.repeat) el.click();
+    };
+  }
   el.onclick = async () => {
     if (!(await copyNow(text))) return;
     tip?.remove();

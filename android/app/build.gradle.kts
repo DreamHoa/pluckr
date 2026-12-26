@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.dreamhoa.pluckr.phone"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.0.1"
     }
 
     // 正式签名：环境变量 PLUCKR_ANDROID_SIGNING 指向一个 properties 文件（storeFile、storePassword、keyAlias、keyPassword），

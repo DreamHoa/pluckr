@@ -2,7 +2,7 @@
 // 只有一个「$」按美元；「¥」由界面语言定（parse.js）。
 // noPrefix = 代码不能写在数字前面（PHP 8 多半不是钱）。
 export const CURRENCIES = {
-  CNY: { zh: "人民币", en: "Chinese yuan", sym: ["CN¥", "RMB¥"], names: ["RMB", "人民币", "元人民币", "元", "yuan"] },
+  CNY: { zh: "人民币", en: "Chinese yuan", sym: ["CN¥", "RMB¥", "RMB"], names: ["RMB", "人民币", "元人民币", "元", "yuan"] },
   USD: { zh: "美元", en: "US dollar", sym: ["US$", "$", "＄"], names: ["美元", "美金", "美刀", "刀", "dollar", "dollars", "US dollars"] },
   EUR: { zh: "欧元", en: "Euro", sym: ["€"], names: ["欧元", "€", "euro", "euros"] },
   JPY: { zh: "日元", en: "Japanese yen", sym: ["JP¥"], names: ["日元", "日圆", "日币", "円", "yen"], digits: 0 },

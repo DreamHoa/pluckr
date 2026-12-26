@@ -28,9 +28,10 @@ export const rankMap = (words) => new Map(words.map((w, i) => [w, i]));
  * 猜用户想打的词，最可能的在前（最多 limit 个）；不纠正的返回空数组。
  * 不纠正（防误纠，采用的默认）：3 个字母以内；带撇号、连字符的；全大写（缩写）和中间有大写的（iPhone）。
  * 4 个字母的只认差一处；5 个字母以上差一处的没有，才找差两处的。
+ * 超过 25 个字母的也不猜：差两处的写法按长度的平方增加，45 个字母要算一秒左右，会卡住页面；常用词没有这么长的。
  */
 export function suggest(word, ranks, limit = 4) {
-  if (word.length <= 3 || !/^[A-Za-z]+$/.test(word) || /[A-Z]/.test(word.slice(1))) return [];
+  if (word.length <= 3 || word.length > 25 || !/^[A-Za-z]+$/.test(word) || /[A-Z]/.test(word.slice(1))) return [];
   const w = word.toLowerCase();
   if (ranks.has(w)) return [];
   const byRank = (set) => [...set].sort((a, b) => ranks.get(a) - ranks.get(b)).slice(0, limit);

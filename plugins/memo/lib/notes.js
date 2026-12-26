@@ -8,7 +8,7 @@ export const EXT = ".md";
 const NAME_MAX = 60;
 
 // 列表里图片显示成「[图片]」（照微信、钉钉的消息列表）
-const IMAGE_MD = /!\[[^\]]*\]\([^)]*\)/g;
+const IMAGE_MD = /!\[(?:\\.|[^\]\\])*\]\([^)]*\)/g;
 const imageWord = () => L("[图片]", "[Image]");
 
 // 表格的分隔行（| --- | :-: |）：认出表格用（照 GFM，开头结尾的竖线可以不写）
@@ -109,18 +109,44 @@ export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif
 export const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp"];
 export const isImageName = (name) => IMAGE_EXTS.includes(name.split(".").pop().toLowerCase());
 
+// 链接、图片的地址：](<地址>) 或 ](地址)，地址里的字符可以用 \ 转义、可以有成对的括号；从 ]( 认起，说明文字里写什么都不影响
+const LINK_DEST = /\]\(\s*(?:<((?:\\.|[^<>\\\n])*)>|((?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))+))/g;
+const HTML_IMG = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+const unescapeMd = (s) => s.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+// 一串 %xx 解不开的（不是合规的 UTF-8）照原样，不影响别处的
+const decodeUrl = (s) =>
+  s.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+const decodeEntities = (s) => s.replace(/&(?:amp|#38|#x26);/gi, "&").replace(/&(?:apos|#39|#x27);/gi, "'");
+
 // 正文里引用的本地图片：「assets/文件名」的集合（网址、别处的图片不算）
 export function imagesIn(text) {
   const out = new Set();
-  for (const m of text.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)/g)) {
-    let path = m[1];
-    try {
-      path = decodeURIComponent(path);
-    } catch {}
-    path = path.replace(/^\.\//, "");
-    if (path.startsWith(`${ASSETS}/`) && !path.includes("..") && path.split("/").length === 2) out.add(path);
-  }
+  const add = (url) => {
+    const [dir, name, ...rest] = decodeUrl(url).replace(/^\.\//, "").split("/");
+    if (dir.toLowerCase() === ASSETS && name && !rest.length && !name.includes("..")) out.add(`${ASSETS}/${name}`);
+  };
+  for (const m of text.matchAll(LINK_DEST)) add(unescapeMd(m[1] ?? m[2]));
+  for (const m of text.matchAll(HTML_IMG)) add(decodeEntities(m[1] ?? m[2] ?? m[3]));
   return out;
+}
+
+// paths（「assets/文件名」）里这些正文都没提到的：删图片前用，宁可多认。不管写成什么格式，
+// 只要出现文件名就算提到（不分大小写；转义、%xx、HTML 的 &amp; 解开前后各看一遍）
+export function unusedImages(paths, texts) {
+  const all = texts.flatMap((text) => {
+    const plain = decodeEntities(unescapeMd(text));
+    return [text, decodeUrl(text), plain, decodeUrl(plain)].map((t) => t.toLowerCase());
+  });
+  return [...paths].filter((p) => {
+    const name = p.slice(p.lastIndexOf("/") + 1).toLowerCase();
+    return !all.some((t) => t.includes(name));
+  });
 }
 
 // 图片的 Markdown：路径里的空格、括号、% 转成 %xx（其它字原样，中文名照样看得懂）

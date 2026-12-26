@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.widget.Toast
 import java.io.IOException
 
@@ -63,12 +64,31 @@ fun Context.requireReady(): Boolean {
  * 没通知权限也能传，只是结果改用 Toast 提示（TransferService 里处理）。
  */
 abstract class FlowActivity : Activity() {
-    private var afterPermission: (() -> Unit)? = null
+    /** 授权框关掉后接着做的事。参数是当时的界面：授权框开着时转屏会重建界面，申请结果交给新的那个 */
+    private var afterPermission: ((FlowActivity) -> Unit)? = null
 
-    fun withNotificationPermission(next: () -> Unit) {
+    /** 授权框还开着，要发的内容已经定下（转屏重建后也是） */
+    protected val awaitingPermission get() = afterPermission != null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        @Suppress("UNCHECKED_CAST")
+        afterPermission = lastNonConfigurationInstance as? (FlowActivity) -> Unit
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any? = afterPermission
+
+    /** 接着做，只做一次 */
+    protected fun continueAfterPermission() {
+        val next = afterPermission ?: return
+        afterPermission = null
+        next(this)
+    }
+
+    fun withNotificationPermission(next: (FlowActivity) -> Unit) {
         val prefs = getSharedPreferences("perm", MODE_PRIVATE)
         if (Build.VERSION.SDK_INT < 33 || hasPermission(Manifest.permission.POST_NOTIFICATIONS) || prefs.getBoolean("askedNotifications", false)) {
-            next()
+            next(this)
             return
         }
         prefs.edit().putBoolean("askedNotifications", true).apply()
@@ -80,26 +100,35 @@ abstract class FlowActivity : Activity() {
      * 发手机剪贴板（首页的按钮、快捷开关共用）：文字走 /text，图片和文件走 /file；发起后调 after。
      * 读剪贴板要求本界面有焦点：首页有；快捷开关那条路是透明的 ClipboardActivity 拿到焦点后调。
      */
-    fun sendClipboard(after: () -> Unit) {
-        if (!requireReady()) return after()
+    fun sendClipboard(after: (FlowActivity) -> Unit) {
+        if (!requireReady()) return after(this)
         when (val clip = readClipboard()) {
-            is ClipRead.Text -> withNotificationPermission { TransferService.sendText(this, clip.text); after() }
-            is ClipRead.Files -> withNotificationPermission { TransferService.sendFiles(this, clip.uris); after() }
-            ClipRead.Empty -> { Toast.makeText(this, R.string.clip_empty, Toast.LENGTH_SHORT).show(); after() }
+            is ClipRead.Text -> withNotificationPermission { TransferService.sendText(it, clip.text); after(it) }
+            is ClipRead.Files -> withNotificationPermission { TransferService.sendFiles(it, clip.uris); after(it) }
+            ClipRead.Empty -> { Toast.makeText(this, R.string.clip_empty, Toast.LENGTH_SHORT).show(); after(this) }
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (requestCode == REQ_NOTIFICATIONS) {
-            val next = afterPermission
-            afterPermission = null
-            next?.invoke()
-        }
+        if (requestCode == REQ_NOTIFICATIONS) continueAfterPermission()
     }
 
     companion object {
         const val REQ_NOTIFICATIONS = 1
         const val REQ_LOCAL_NETWORK = 2
+    }
+}
+
+/**
+ * 用户看不见的界面（分享菜单、快捷开关开的）：不在前台了就关掉自己，不留在后台。
+ * 授权框还开着就离开（回桌面、锁屏）按没答应算，照样发出去；授权框是透明的，它盖上来时不会走到 onStop。
+ */
+abstract class TransparentActivity : FlowActivity() {
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations) return
+        continueAfterPermission()
+        finish()
     }
 }

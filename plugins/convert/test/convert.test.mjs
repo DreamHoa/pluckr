@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CURRENCIES } from "../lib/currencies.js";
 import { build } from "../build-manifest.mjs";
-import { label, mainResult, names, result, roundMoney, source } from "../lib/format.js";
+import { exact, label, mainResult, names, result, roundMoney, source } from "../lib/format.js";
 import { parse, parseNumbers } from "../lib/parse.js";
 import { UNITS, convertUnit } from "../lib/units.js";
 
@@ -115,12 +115,19 @@ test("钱：符号、代码、叫法、量级、范围", () => {
   is("¥5000", "CNY", [5000]);
   is("￥5000", "JPY", [5000], "single", "en");
   is("100 PHP", "PHP", [100]);
+  is("RMB 100", "CNY", [100]);
+  is("rmb100", "CNY", [100]);
+  is("RMB 1.5万", "CNY", [15000]);
+  is("RMB 10-20", "CNY", [10, 20], "range");
+  is("RMB¥100", "CNY", [100]);
+  is("RM100", "MYR", [100]);
 });
 
 test("长得像但不是的：面板不命中", () => {
   for (const s of [
     "5G", "3C", "20K", "5M", "4K", "2T", "1080p", "1st", "12pt", "42码", "120迈", "A4", "30°", "100", "kg", "美元", "1920x1080", "3-5", "2026-12-23",
     "2026年", "3月5日", "PHP 8", "PHP 8.3", "COP 28", "COP28", "CAD 2024", "5 kg 的米", "about 5 kg", "5 min", "24h", "5 apples", "1.2.3 kg", "3 in 1", "13800138000", "90s", "i7 14700K", "$", "5 mm2x",
+    "RMB", "RMB abc", "RMB-100", "RMBS 100", "xrmb 100", "armband 5", "RMB 100 kg",
     // 日常用不到、特意不收的
     "500 GB", "100 Mbps", "10海里", "5克拉", "100 SEK", "5里",
   ])
@@ -128,7 +135,7 @@ test("长得像但不是的：面板不命中", () => {
 });
 
 test("正则放过、但算不出的，解析返回 null（插件收起自动运行区）", () => {
-  for (const s of ["5 kg 3 cm", "3 in 5 ft", "20×30 kg", "€100 USD", "1-2-3 kg", "5 kg - 3 cm", "20 l 5 ml"]) assert.equal(parse(s), null, s);
+  for (const s of ["5 kg 3 cm", "3 in 5 ft", "20×30 kg", "€100 USD", "1-2-3 kg", "5 kg - 3 cm", "20 l 5 ml", "RMB 100 USD"]) assert.equal(parse(s), null, s);
 });
 
 test("显示和复制", () => {
@@ -156,6 +163,31 @@ test("显示和复制", () => {
   assert.equal(result(usd, "CNY", 6.708).text, "670.80", "有小数就写满两位");
   assert.equal(result(usd, "JPY", 161.684).text, "16,168", "日元没有小数");
   assert.equal(roundMoney(1 / 199.42, "CNY"), 0.00501);
+});
+
+test("带进换算页输入框的数不先四舍五入：再换算和直接换算一样", () => {
+  // 期望值按定义算：1 磅 = 0.45359237 千克，1 英寸 = 2.54 厘米，1 英里 = 1609.344 米；美元按 1 : 6.7081
+  for (const [s, text, unit, rate, want] of [
+    ["5.1234 kg", "5.1234", "lb", 1, "11.3"], // 5.1234 / 0.45359237 = 11.2952
+    ["5 ft 10 in", "5.83333333333", "cm", 1, "177.8"], // 70 × 2.54 = 177.8
+    ["1234.56 km", "1234.56", "mi", 1, "767.12"], // 1234560 / 1609.344 = 767.1200
+    ["$1.2345", "1.2345", "CNY", 6.7081, "8.28"], // 1.2345 × 6.7081 = 8.2811
+  ]) {
+    const q = read(s);
+    assert.equal(exact(q), text, s);
+    assert.equal(result({ kind: q.kind, unit: q.unit, ...parseNumbers(text) }, unit, rate).text, want, s);
+    assert.equal(result(q, unit, rate).text, want, `${s} 直接换算`);
+  }
+  // 没有浮点数的尾巴，也不写成科学计数法
+  const text = (values, shape = "single") => exact({ kind: "length", unit: "m", shape, values });
+  assert.equal(text([0.1 + 0.2]), "0.3");
+  assert.equal(text([0.000000125]), "0.000000125");
+  assert.equal(text([1.5e21]), "1500000000000000000000");
+  assert.equal(text([1234567.5]), "1234567.5", "不带千分位");
+  assert.equal(text([-0.5]), "-0.5");
+  assert.equal(text([0.2, 0.3, 1.5], "by"), "0.2 × 0.3 × 1.5");
+  assert.equal(exact(read("$1,299.00")), "1299");
+  assert.equal(text([1234567890123]), "1234567890123"); // 整数多长都不抹尾数
 });
 
 test("换算页的输入框：一个数、几个数、认不出的", () => {

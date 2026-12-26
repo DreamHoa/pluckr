@@ -17,7 +17,7 @@ globalThis.window = {
   },
 };
 
-const { clampHeight, detachState, leave, listenPlugins } = await import("../bridge.js");
+const { clampHeight, detachState, enter, leave, listenPlugins, savePage } = await import("../bridge.js");
 
 const ORIGIN = "http://plugin.demo.localhost";
 // 假的插件页面：sent 里是宿主发给它的消息
@@ -27,6 +27,13 @@ const page = () => ({
     this.sent.push(message);
   },
 });
+// 加载好的插件页面：发过 enter 的（sent 从 enter 之后记起）
+const loaded = () => {
+  const p = page();
+  enter({ contentWindow: p }, { code: "a" }, "panel");
+  p.sent.length = 0;
+  return p;
+};
 // 插件页面发消息给宿主
 const post = (source, data) => Promise.all(listeners.map((fn) => fn({ data, source, origin: ORIGIN })));
 // 让排着的 Promise 都往前走一步
@@ -163,7 +170,7 @@ test("只和页面有关的接口页面自己处理，不到 Rust", async () => 
 test("leave：通知插件要关了，等它回话或等到超时，只通知一次", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    const a = page();
+    const a = loaded();
     let done = false;
     const waitA = leave({ contentWindow: a }).then(() => (done = true));
     assert.deepEqual(a.sent, [{ __helper: 1, event: "out" }]);
@@ -178,7 +185,7 @@ test("leave：通知插件要关了，等它回话或等到超时，只通知一
     assert.equal(a.sent.length, 1);
 
     // 插件一直不回：等 0.5 秒就不等了
-    const b = page();
+    const b = loaded();
     done = false;
     const waitB = leave({ contentWindow: b }).then(() => (done = true));
     mock.timers.tick(499);
@@ -193,16 +200,67 @@ test("leave：通知插件要关了，等它回话或等到超时，只通知一
   }
 });
 
+test("leave、detachState：还没加载好的页面不通知、不等；调过宿主接口的算加载好了", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const blank = page();
+    await leave({ contentWindow: blank });
+    assert.equal(await detachState({ contentWindow: blank }), null);
+    assert.deepEqual(blank.sent, []);
+    // 干扰：没等到 enter，但脚本已经在跑、调过宿主接口的，照常通知
+    await post(known, { __helper: 1, id: 40, method: "setHeight", args: { height: 100 } });
+    known.sent.length = 0;
+    const wait = leave({ contentWindow: known });
+    assert.deepEqual(known.sent, [{ __helper: 1, event: "out" }]);
+    await post(known, { __helper: 1, event: "outDone" });
+    await wait;
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("savePage：正在存的时候又调，等存完再存一次，这期间多次调只多存一次；上一次出错不连累下一次", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const a = loaded();
+    const frame = { contentWindow: a };
+    const save = { __helper: 1, event: "save" };
+    const results = [];
+    const call = (name) => savePage(frame).then(() => results.push(`${name} 好`), (e) => results.push(`${name} ${e.timeout ? "超时" : e.message}`));
+    const all = [call(1), call(2), call(3)];
+    assert.deepEqual(a.sent, [save]);
+    await post(a, { __helper: 1, event: "saveDone", error: "填错了" });
+    await settle();
+    assert.deepEqual(results, ["1 填错了"]);
+    assert.deepEqual(a.sent, [save, save]);
+    await post(a, { __helper: 1, event: "saveDone" });
+    await Promise.all(all);
+    assert.deepEqual(results, ["1 填错了", "2 好", "3 好"]);
+    // 都存完了：再过很久也没有谁还在等、报超时；再调是新的一次
+    mock.timers.tick(20000);
+    await settle();
+    assert.equal(results.length, 3);
+    const again = call(4);
+    assert.equal(a.sent.length, 3);
+    mock.timers.tick(10000);
+    await again;
+    assert.equal(results.at(-1), "4 超时");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test("detachState：拿到插件要带到新窗口的东西，超时就是 null", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    const a = page();
+    const a = loaded();
     const got = detachState({ contentWindow: a });
+    const same = detachState({ contentWindow: a }); // 还没回话又调：合用同一次
     assert.deepEqual(a.sent, [{ __helper: 1, event: "detach" }]);
     await post(a, { __helper: 1, event: "detachDone", state: { text: "hi" } });
-    assert.deepEqual(await got, { text: "hi" });
+    assert.deepEqual([await got, await same], [{ text: "hi" }, { text: "hi" }]);
 
-    const b = page();
+    const b = loaded();
     const none = detachState({ contentWindow: b });
     mock.timers.tick(500);
     assert.equal(await none, null);

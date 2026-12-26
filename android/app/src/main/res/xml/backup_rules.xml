@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- 密钥不进云备份 -->
+    <!-- 不进备份：pc 里有密钥；perm 记着问过通知权限，恢复到新装的 App 上就不会再问了 -->
     <exclude domain="sharedpref" path="pc.xml" />
+    <exclude domain="sharedpref" path="perm.xml" />
 </full-backup-content>

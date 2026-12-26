@@ -61,8 +61,8 @@ test("更新时间：北京时间 9:30", () => {
   assert.equal(at("2026-12-23T09:30:00+08:00"), "2026-12-23T01:30:00.000Z");
 });
 
-/** 假的网络和存储；down = 连不上的网址片段 */
-function setup({ down = [], clock = "2026-12-23T10:00:00+08:00" } = {}) {
+/** 假的网络和存储；down = 连不上的网址片段；wait = { 网址片段: Promise }，等它完成才回应 */
+function setup({ down = [], wait = {}, clock = "2026-12-23T10:00:00+08:00" } = {}) {
   const s = { now: Date.parse(clock), down, asked: [], db: {} };
   const body = { chinamoney: CFETS, ecb: ECB, frankfurter: JSON.stringify(FF) };
   s.rates = createRates({
@@ -72,6 +72,7 @@ function setup({ down = [], clock = "2026-12-23T10:00:00+08:00" } = {}) {
     fetch: async (url) => {
       const name = Object.keys(body).find((k) => url.includes(k));
       s.asked.push(name);
+      await wait[name];
       if (s.down.includes(name)) throw new Error("连不上");
       return { status: 200, text: body[name] };
     },
@@ -136,6 +137,52 @@ test("断网：有存下的用存下的、5 分钟内不反复试；没有存下
   assert.equal(await empty.refresh("USD", "CNY"), null);
   empty.down = [];
   near((await empty.refresh("USD", "CNY")).rate, 6.7081);
+});
+
+/** 先选外汇交易中心（回得慢），没等它回来就换成欧洲央行（马上回）：返回两次 update 的结果 */
+async function switchWhileWaiting({ failLate = false } = {}) {
+  let release;
+  const s = setup({ wait: { chinamoney: new Promise((ok) => (release = ok)) } });
+  const late = s.rates.update([["USD", "CNY"]], "cfets");
+  while (!s.asked.length) await new Promise((ok) => setImmediate(ok));
+  const early = await s.rates.update([["USD", "CNY"]], "ecb");
+  if (failLate) s.down = ["chinamoney", "frankfurter", "ecb"];
+  release();
+  return { s, early, late: await late };
+}
+
+test("上一家还没回来就换来源：晚到的那家只补进去，不盖掉新选的", async () => {
+  const { s, early, late } = await switchWhileWaiting();
+  assert.equal(quote(early, "USD", "CNY", "ecb").source, "ecb");
+  assert.equal(quote(late, "USD", "CNY", "ecb").source, "ecb", "晚到的结果里也有新选的那家");
+  assert.deepEqual(Object.keys(s.db.rates.tables).sort(), ["cfets", "ecb"], "两家都存下");
+  assert.deepEqual(Object.keys(s.db.rates.at).sort(), ["cfets", "ecb"]);
+  assert.equal(quote(await s.rates.tables(), "USD", "CNY", "ecb").source, "ecb");
+  // 两家都有了：再换来换去不用再问
+  const n = s.asked.length;
+  assert.equal((await s.refresh("USD", "CNY", "cfets")).source, "cfets");
+  assert.equal((await s.refresh("USD", "CNY", "ecb")).source, "ecb");
+  assert.equal(s.asked.length, n);
+});
+
+test("上一家还没回来就换来源：晚到的那家失败了，新选的还在", async () => {
+  const { s, late } = await switchWhileWaiting({ failLate: true });
+  assert.equal(quote(late, "USD", "CNY", "ecb").source, "ecb");
+  assert.deepEqual(Object.keys(s.db.rates.tables), ["ecb"]);
+});
+
+test("存不下（硬盘满）也不影响显示；另一个页面存得更新的不会被旧的盖掉", async () => {
+  const s = setup();
+  const rates = createRates({ now: () => s.now, get: async () => null, set: async () => { throw new Error("存不下"); }, fetch: async () => ({ status: 200, text: ECB }) });
+  await rates.update([["USD", "CNY"]], "ecb");
+  assert.equal(quote(await rates.tables(), "USD", "CNY", "ecb").source, "ecb");
+  // 本页取过一次之后，另一个页面（面板、独立窗口各一份）存了更晚取的
+  await s.refresh("USD", "CNY", "cfets");
+  const newer = { ...s.db.rates.tables.cfets, date: "2026-12-24" };
+  s.db.rates = { ...s.db.rates, tables: { cfets: newer }, at: { cfets: s.now + 1000 } };
+  assert.equal((await s.rates.tables()).cfets.date, "2026-12-24");
+  await s.refresh("USD", "CNY", "ecb");
+  assert.equal(s.db.rates.tables.cfets.date, "2026-12-24");
 });
 
 test("一次问几对：断网又没有存下的，每家只试一次", async () => {

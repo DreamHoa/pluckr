@@ -3,16 +3,33 @@
 //! - `read` 一次打开按 文件 → 文字 → 图片 读完：有的程序（Total Commander、VS Code）复制文件时还附带路径文字，
 //!   文件优先手机才拿到文件；一次读完，中途不会被别的程序改掉。图片字节在打开时拷出来，关掉以后再编码，不让别的程序等。
 //! - `exclusive`：本软件里几处动剪贴板的排队用的锁。划词（模拟复制、读完放回）、贴回（放进文字、粘贴、放回）整段拿着它，
-//!   手机互传读、写剪贴板也先拿它：手机发来的文字不会被划词放回时盖掉，手机也读不到划词临时放进去的内容。
+//!   别处（插件的 readClipboard / copyText、复制文件路径、手机互传）读、写剪贴板也先拿它：写进去的文字不会被划词放回时盖掉、
+//!   不会被当成选中的内容，也读不到划词临时放进去的。只读写文字的用 `read_text` / `write_text`，已经带锁。
+//!   只在非界面线程上等它：拿着它的线程可能要界面线程应答，界面线程又等它就卡死了。
+//!   例外：划词没等到内容、在后台接着盯的那一秒（selection.rs 的 watch_late）不拿着，真要放回时才拿。
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use tauri::AppHandle;
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 static EXCLUSIVE: Mutex<()> = Mutex::new(());
 
 /// 拿着的期间本软件别处不动剪贴板（见文件开头）
 pub fn exclusive() -> MutexGuard<'static, ()> {
     EXCLUSIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 读剪贴板里的文字。会等锁，别在界面线程调；已经拿着 exclusive 的不能调（会等自己）
+pub fn read_text(app: &AppHandle) -> Result<String, String> {
+    let _clipboard = exclusive();
+    app.clipboard().read_text().map_err(|e| e.to_string())
+}
+
+/// 把文字放进剪贴板。要求同 read_text
+pub fn write_text(app: &AppHandle, text: &str) -> Result<(), String> {
+    let _clipboard = exclusive();
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
 /// 读到的剪贴板

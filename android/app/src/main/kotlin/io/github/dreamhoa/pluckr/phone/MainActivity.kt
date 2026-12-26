@@ -276,7 +276,7 @@ class MainActivity : FlowActivity() {
         addView(row(
             tile(R.drawable.ic_paste, R.string.btn_send_clipboard, R.string.btn_send_clipboard_sub, main = true, tall = tall) { sendClipboard {} },
             tile(R.drawable.ic_download, R.string.btn_receive, R.string.btn_receive_sub, main = false, tall = tall) {
-                if (requireReady()) withNotificationPermission { TransferService.receive(this@MainActivity) }
+                if (requireReady()) withNotificationPermission { TransferService.receive(it) }
             },
         ))
         addView(row(
@@ -754,7 +754,7 @@ class MainActivity : FlowActivity() {
         val clip = data.clipData
         val uris = if (clip != null) (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } else listOfNotNull(data.data)
         if (uris.isEmpty() || !requireReady()) return
-        withNotificationPermission { TransferService.sendFiles(this, uris) }
+        withNotificationPermission { TransferService.sendFiles(it, uris) }
     }
 
     companion object {

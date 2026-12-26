@@ -8,6 +8,7 @@
 //! 认「按范围读」（请求头 Range: bytes=起-止，回 206）：插件可以把很多小数据打成一个大文件、用到哪段读哪段，
 //! 不用拆成几千个小文件（翻译插件的词典 dict.pack 就是这样，见 plugins/translate/lib/dict.js）。
 
+use crate::files::Files;
 use crate::plugins::{is_safe_relative, valid_id};
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
@@ -56,7 +57,7 @@ readClipboard:()=>call("readClipboard"),copyText:(text)=>call("copyText",{text})
 hideMainWindow:()=>call("hideMainWindow"),outPlugin:()=>call("outPlugin"),setHeight:(height)=>call("setHeight",{height}),
 getSettings:()=>call("getSettings"),getFeatures:()=>call("getFeatures"),setFeatures:(features)=>call("setFeatures",{features}),openSettings:()=>call("openSettings"),scrollMode:()=>call("scrollMode"),openUrl:(url)=>call("openUrl",{url}),openPath:(path)=>call("openPath",{path}),fetch:(url,options={})=>call("fetch",{...options,url}),fetchStream:(url,options,onChunk)=>call("fetchStream",{...options,url},onChunk),
 db:{get:(key)=>call("dbGet",{key}),set:(key,value)=>call("dbSet",{key,value}),remove:(key)=>call("dbRemove",{key})},
-files:{list:(o={})=>call("filesList",{dir:o.dir??"",withText:!!o.withText}),read:(name)=>call("filesRead",{name}),write:(name,text)=>call("filesWrite",{name,text}),writeBytes:(name,data)=>call("filesWriteBytes",{name,data}),copyIn:(path,name)=>call("filesCopyIn",{path,name}),copyOut:(name,path)=>call("filesCopyOut",{name,path}),url:(name)=>"/__data__/"+name.split("/").map(encodeURIComponent).join("/"),rename:(from,to)=>call("filesRename",{from,to}),trash:(name)=>call("filesTrash",{name}),remove:(name)=>call("filesRemove",{name}),reveal:(name="")=>call("filesReveal",{name})},
+files:{list:(o={})=>call("filesList",{dir:o.dir??"",withText:!!o.withText}),read:(name)=>call("filesRead",{name}),write:(name,text,o)=>call("filesWrite",o?.create?{name,text,create:true}:{name,text}),writeBytes:(name,data)=>call("filesWriteBytes",{name,data}),copyIn:(path,name)=>call("filesCopyIn",{path,name}),copyOut:(name,path)=>call("filesCopyOut",{name,path}),url:(name)=>"/__data__/"+name.split("/").map(encodeURIComponent).join("/"),rename:(from,to)=>call("filesRename",{from,to}),trash:(name)=>call("filesTrash",{name}),remove:(name)=>call("filesRemove",{name}),reveal:(name="")=>call("filesReveal",{name})},
 fileSearch:{search:(o={})=>call("fileSearch",{query:o.query??"",type:o.type??"all",sort:o.sort??"modified",offset:o.offset??0}),status:()=>call("fileSearchStatus"),repair:()=>call("fileSearchRepair"),open:(path,how="open")=>call("fileSearchOpen",{path,how}),iconUrl:(path)=>(location.protocol==="http:"?"http://fileicon.localhost/":"fileicon://localhost/")+encodeURIComponent(path)},
 phoneStatus:()=>call("phoneStatus"),
 saveFile:(o={})=>call("saveFile",{name:o.name??"",text:o.text??"",filters:o.filters??[]}),openFile:(o={})=>call("openFile",{filters:o.filters??[],multiple:!!o.multiple})};
@@ -65,7 +66,6 @@ const m=e.key==="Escape"?"escape":e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey&
 setTimeout(()=>{if(!e.defaultPrevented)call(m).catch(()=>{});});});})();</script>"#
 );
 
-/// dir_of：插件 id → 它的文件夹（自带插件在安装目录，导入的在数据文件夹）；不是已装的插件返回 None
 /// 插件数据文件夹的地址前缀（见文件开头）
 const DATA_PREFIX: &str = "__data__/";
 
@@ -82,19 +82,23 @@ pub fn serve(dir_of: impl Fn(&str) -> Option<PathBuf>, data_root: &Path, request
     let Some(dir) = dir_of(id) else {
         return not_found();
     };
-    // 数据文件夹里的是插件存的东西，不是插件页面，网页也不插入宿主接口脚本
-    let (dir, file, page) = match file.strip_prefix(DATA_PREFIX) {
-        Some(rest) => (data_root.join(id), rest, false),
-        None => (dir, file, true),
+    // 数据文件夹里的是插件存的东西，不是插件页面，网页也不插入宿主接口脚本。
+    // 去掉前缀后剩下的要重新查：「__data__//x」「__data__/C:/x」整段看是相对路径，剩下的却是绝对路径
+    let (path, page) = match file.strip_prefix(DATA_PREFIX) {
+        Some(rest) => match Files::new(data_root, id).locate(rest) {
+            Some(path) => (path, false),
+            None => return not_found(),
+        },
+        None => (dir.join(file), true),
     };
     let mime = mime_of(file);
     let inject = page && mime.starts_with("text/html");
     // 网页要插入宿主接口脚本，总是整个给；别的文件带了能认的 Range 就只读那一段
     let range = request.headers().get(RANGE).and_then(|v| v.to_str().ok()).and_then(parse_range);
     if let (Some(range), false) = (range, inject) {
-        return serve_range(&dir.join(file), range, mime);
+        return serve_range(&path, range, mime);
     }
-    let Ok(bytes) = std::fs::read(dir.join(file)) else {
+    let Ok(bytes) = std::fs::read(&path) else {
         return not_found();
     };
     let body = if inject {
@@ -286,9 +290,19 @@ mod tests {
         assert_eq!(img.headers()[CONTENT_TYPE], "image/png");
         assert_eq!(get("plugin://demo.localhost/__data__/x.html").body().as_ref(), b"<head></head>");
         assert_eq!(get("plugin://demo.localhost/assets/%E5%9B%BE%201.png").status(), StatusCode::NOT_FOUND, "不带前缀读的是插件文件夹");
+        // 用户自己放进来的子文件夹比 helper.files 能写的（4 段）深，照样能读
+        fs::create_dir_all(data.join("demo/assets/a/b/c")).unwrap();
+        fs::write(data.join("demo/assets/a/b/c/d.png"), "deep").unwrap();
+        assert_eq!(get("plugin://demo.localhost/__data__/assets/a/b/c/d.png").body().as_ref(), b"deep");
         // 干扰数据：跳到别的插件的数据、data/ 本身；没装的插件
         assert_eq!(get("plugin://demo.localhost/__data__/../other/b.png").status(), StatusCode::NOT_FOUND);
         assert_eq!(get("plugin://demo.localhost/__data__/%2E%2E/top.png").status(), StatusCode::NOT_FOUND);
+        // 干扰数据：前缀后面多出斜杠、带盘符，去掉前缀后剩下的成了绝对路径
+        let outside = root.join("secret.txt");
+        for bad in [format!("/{}", outside.display()), "//server/share/x.png".into(), "C:/Windows/win.ini".into(), "assets/con.png".into(), String::new()] {
+            let uri = format!("plugin://demo.localhost/__data__/{bad}");
+            assert_eq!(get(&uri).status(), StatusCode::NOT_FOUND, "{uri}");
+        }
         assert_eq!(get("plugin://other.localhost/__data__/b.png").status(), StatusCode::NOT_FOUND);
 
         fs::remove_dir_all(&root).unwrap();

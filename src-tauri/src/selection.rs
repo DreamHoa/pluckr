@@ -2,22 +2,26 @@
 //! 先用 UI Automation 读（不碰剪贴板）；读不到再模拟一次复制，读完把剪贴板原样放回。
 //! - 资源管理器、桌面上选中的是文件：模拟复制后剪贴板里是文件列表（CF_HDROP），就当作选中了文件。
 //! - 终端里改发 Ctrl+Insert：终端的 Ctrl+C 在没选中文字时会中断正在跑的命令，Ctrl+Insert 只复制。
+//! - 前台程序慢，等到上限还没写进剪贴板：面板先出来，后台接着盯一会儿，晚到了也把用户原来的内容放回（watch_late，判断在 late_copy.rs）。
 //! - 放回剪贴板照 AutoHotkey 的 ClipboardAll：复制前把所有格式整份存下（图片、文件列表、矢量图等也算），读完全部放回。
 //!
 //! 反过来把文字贴回原来的窗口（宿主接口 pasteText，照 Pot 的「翻译后替换」）也在这里：paste。
 
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use crate::clipboard::{copied_files, open_clipboard};
+use crate::late_copy::{Look, Next, Watch};
 use crate::panel::Selection;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits, HENHMETAFILE};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Accessibility::{
@@ -26,9 +30,11 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::Interface;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_INSERT, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, IsWindow, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow, WindowFromPoint,
+};
 
 /// 终端窗口的类名：cmd / PowerShell 的控制台、Windows Terminal、mintty（Git Bash）、ConEmu、PuTTY
 const TERMINAL_CLASSES: [&str; 5] =
@@ -37,6 +43,12 @@ const TERMINAL_CLASSES: [&str; 5] =
 /// 读剪贴板前，等目标程序把选中内容写进剪贴板的上限。没选中时剪贴板不会变，这段时间就是白等，
 /// 所以不能长；Pot 固定等 100 毫秒，这里一样（剪贴板一变就不再等）
 const COPY_WAIT_MS: u64 = 100;
+
+/// 过了上面的上限，后台再盯多久（毫秒），隔多久看一次
+const LATE_WAIT_MS: u64 = 1000;
+const LATE_STEP_MS: u64 = 15;
+/// 到点时内容刚来、还没写完，最多再等这么久
+const LATE_SETTLE_MS: u64 = 200;
 
 /// UI Automation 等前台程序回应的上限。系统默认连接 2 秒、每次调用 20 秒，前台程序卡住时面板就跟着卡；
 /// 超时就走模拟复制，所以设短（IUIAutomation2 的超时设置，Windows 8 起有）
@@ -104,12 +116,13 @@ fn by_automation() -> Option<String> {
 }
 
 fn by_clipboard(app: &AppHandle) -> Option<Selection> {
-    // 从存下到放回，手机互传不读、不写剪贴板（clipboard::exclusive）
+    // 问窗口句柄要界面线程应答，放在拿锁之前
+    let owner = panel_hwnd(app);
+    // 从存下到放回，本软件别处不读、不写剪贴板（clipboard::exclusive）
     let _clipboard = crate::clipboard::exclusive();
     // 存不下原来的剪贴板就不模拟复制，免得把用户的剪贴板弄丢
-    let saved = snapshot()?;
-    // 放回时要有个窗口当剪贴板的主人（OpenClipboard 传空的话，文档说 SetClipboardData 会失败），用面板窗口
-    let owner = app.get_webview_window(crate::panel::LABEL).and_then(|w| w.hwnd().ok());
+    let (saved, mut sent_to) = original(owner)?;
+    let source = window_pid(unsafe { GetForegroundWindow() });
     let before = unsafe { GetClipboardSequenceNumber() };
     let terminal = foreground_is_terminal();
     crate::log!(Debug, "读不到界面文字，模拟复制（终端 {terminal}，剪贴板原有 {} 种格式）", saved.len());
@@ -128,6 +141,10 @@ fn by_clipboard(app: &AppHandle) -> Option<Selection> {
     };
     if !changed {
         crate::log!(Debug, "剪贴板 {COPY_WAIT_MS} 毫秒内没变，当作没选中");
+        if source != 0 {
+            sent_to.push(source);
+        }
+        watch_late(app, saved, before, sent_to);
         return None;
     }
     crate::log!(Debug, "剪贴板 {} 毫秒后有变化", start.elapsed().as_millis());
@@ -136,7 +153,140 @@ fn by_clipboard(app: &AppHandle) -> Option<Selection> {
     let files = copied_files();
     let text = if files.is_empty() { app.clipboard().read_text().unwrap_or_default() } else { String::new() };
     restore(&saved, owner);
+    if !sent_to.is_empty() {
+        // 上一次唤起的模拟复制没等到，还可能再来一次写入
+        watch_late(app, saved, unsafe { GetClipboardSequenceNumber() }, sent_to);
+    }
     Some(Selection { text, files })
+}
+
+/// 放回时要有个窗口当剪贴板的主人（OpenClipboard 传空的话，文档说 SetClipboardData 会失败），用面板窗口
+fn panel_hwnd(app: &AppHandle) -> Option<HWND> {
+    app.get_webview_window(crate::panel::LABEL).and_then(|w| w.hwnd().ok())
+}
+
+/// 窗口所属程序的进程号；没有这个窗口返回 0
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+/// 剪贴板的一份存底：每种格式和它的内容（见 snapshot）
+type Saved = Vec<(u32, Vec<u8>)>;
+
+/// 正在后台盯着的那次模拟复制，最多一个。要和 clipboard::exclusive 一起拿时，先拿那个
+struct Pending {
+    id: u32,
+    saved: Saved,
+    watch: Watch,
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// 用户原来的剪贴板内容，和可能还欠着一次写入的程序；拿着 clipboard::exclusive 时调。
+/// 上一次模拟复制还在后台盯着的，从这里接手（后台那个随即停下）：用它存的那份，不把晚到的选中内容当成用户原来的
+fn original(owner: Option<HWND>) -> Option<(Saved, Vec<u32>)> {
+    let Some(mut p) = PENDING.lock().unwrap().take() else {
+        return Some((snapshot()?, Vec::new()));
+    };
+    let mut sent_to = p.watch.sent_to().to_vec();
+    let now = look(&sent_to);
+    if !p.watch.saved_still_good(now) {
+        return Some((snapshot()?, sent_to));
+    }
+    if p.watch.changed(now) {
+        crate::log!(Debug, "上一次的选中内容晚到了，先放回原来的");
+        sent_to = p.watch.still_owed(now.owner);
+        restore_if(&p.saved, owner, || unsafe { GetClipboardSequenceNumber() } == now.seq);
+    }
+    Some((p.saved, sent_to))
+}
+
+/// 模拟复制没等到内容：saved 是用户原来的，before 是现在的剪贴板序号，复制键发给了 sent_to 这些程序。
+/// 起一个线程盯 LATE_WAIT_MS，晚到了就放回；盯的时候不占着 clipboard::exclusive
+fn watch_late(app: &AppHandle, saved: Saved, before: u32, sent_to: Vec<u32>) {
+    static ID: AtomicU32 = AtomicU32::new(0);
+    let id = ID.fetch_add(1, Relaxed);
+    // 模拟的那次按键也留有「按过」的记录，先读掉
+    user_copied(&[]);
+    *PENDING.lock().unwrap() = Some(Pending { id, saved, watch: Watch::new(before, sent_to) });
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        loop {
+            sleep(Duration::from_millis(LATE_STEP_MS));
+            let mut pending = PENDING.lock().unwrap();
+            // 又唤起了一次或贴回，已经接手
+            let Some(p) = pending.as_mut().filter(|p| p.id == id) else {
+                return;
+            };
+            let now = look(p.watch.sent_to());
+            let next = p.watch.next(now);
+            let limit = LATE_WAIT_MS + if p.watch.landed() { LATE_SETTLE_MS } else { 0 };
+            match next {
+                Next::Restore => {
+                    drop(pending); // 要先拿 clipboard::exclusive
+                    if !put_back(&app, id, now, start) {
+                        return;
+                    }
+                }
+                Next::Wait if start.elapsed() < Duration::from_millis(limit) => {}
+                Next::Wait => {
+                    *pending = None;
+                    return;
+                }
+                Next::Leave => {
+                    crate::log!(Debug, "没等到选中内容之后剪贴板变了，是别的程序或用户自己复制的，不动");
+                    *pending = None;
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// 晚到的内容写完了（now 是这时的情形）：放回原来的。返回还要不要接着盯：连着唤起过几次的，每次的复制都可能晚到
+fn put_back(app: &AppHandle, id: u32, now: Look, start: Instant) -> bool {
+    let owner = panel_hwnd(app);
+    let _clipboard = crate::clipboard::exclusive();
+    let mut pending = PENDING.lock().unwrap();
+    let Some(p) = pending.take_if(|p| p.id == id) else {
+        return false;
+    };
+    // 等锁、打开剪贴板的工夫里又变了就不放回
+    if !restore_if(&p.saved, owner, || unsafe { GetClipboardSequenceNumber() } == now.seq) {
+        return false;
+    }
+    crate::log!(Debug, "选中内容晚到了（{} 毫秒后），已放回原来的剪贴板", COPY_WAIT_MS + start.elapsed().as_millis() as u64);
+    let left = p.watch.still_owed(now.owner);
+    if left.is_empty() {
+        return false;
+    }
+    let watch = Watch::new(unsafe { GetClipboardSequenceNumber() }, left);
+    *pending = Some(Pending { watch, ..p });
+    true
+}
+
+fn look(sent_to: &[u32]) -> Look {
+    Look {
+        seq: unsafe { GetClipboardSequenceNumber() },
+        owner: unsafe { GetClipboardOwner() }.map_or(0, window_pid),
+        user_copied: user_copied(sent_to),
+    }
+}
+
+/// 从上次调用到现在，用户可能自己复制过：按过 Ctrl+C / X / Insert、Shift+Delete，或在 sent_to 这些程序的窗口上点过鼠标
+fn user_copied(sent_to: &[u32]) -> bool {
+    // 最高位 = 现在按着，最低位 = 上次查过以后按过（两次查之间按下又松开的也不漏）。每个键每次都要查，才对得上「上次」
+    let [ctrl, shift, c, x, insert, delete, left, right] =
+        [VK_CONTROL, VK_SHIFT, VIRTUAL_KEY(b'C' as u16), VIRTUAL_KEY(b'X' as u16), VK_INSERT, VK_DELETE, VK_LBUTTON, VK_RBUTTON]
+            .map(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } != 0);
+    let clicked = || {
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p) }.is_ok() && sent_to.contains(&window_pid(unsafe { WindowFromPoint(p) }))
+    };
+    (ctrl && (c || x || insert)) || (shift && delete) || ((left || right) && clicked())
 }
 
 fn foreground_is_terminal() -> bool {
@@ -179,7 +329,7 @@ const PASTE_WAIT_MS: u64 = 300;
 /// 原窗口里选中着文字就是替换，没选中就是在光标处插入。source = 唤起时记下的窗口（take_source），0 = 没记，
 /// 这时贴给面板藏起后系统交还焦点的那个窗口。原窗口回不到前台就不贴（免得贴进不相干的窗口），文字留在剪贴板里
 pub fn paste(app: &AppHandle, source: isize, text: &str) -> Result<(), String> {
-    let panel = app.get_webview_window(crate::panel::LABEL).and_then(|w| w.hwnd().ok());
+    let panel = panel_hwnd(app);
     let source = HWND(source as *mut _);
     let want = (!source.is_invalid() && unsafe { IsWindow(Some(source)) }.as_bool()).then_some(source);
     if let Some(w) = want {
@@ -198,9 +348,9 @@ pub fn paste(app: &AppHandle, source: isize, text: &str) -> Result<(), String> {
         }
         sleep(Duration::from_millis(10));
     };
-    // 从存下到放回，手机互传不读、不写剪贴板（clipboard::exclusive）
+    // 从存下到放回，本软件别处不读、不写剪贴板（clipboard::exclusive）
     let _clipboard = crate::clipboard::exclusive();
-    let saved = if ready { snapshot() } else { None };
+    let saved = if ready { original(panel).map(|(saved, _)| saved) } else { None };
     app.clipboard().write_text(text.to_string()).map_err(|e| e.to_string())?;
     let ours = unsafe { GetClipboardSequenceNumber() };
     if !ready {
@@ -250,7 +400,7 @@ fn storable(format: u32) -> bool {
 const SNAPSHOT_MAX: usize = 256 * 1024 * 1024;
 
 /// 剪贴板里所有能存的格式：(格式, 内容)。打不开剪贴板、内容超过 SNAPSHOT_MAX 返回 None；剪贴板是空的返回空列表
-fn snapshot() -> Option<Vec<(u32, Vec<u8>)>> {
+fn snapshot() -> Option<Saved> {
     if !open_clipboard(None) {
         return None;
     }
@@ -303,9 +453,18 @@ fn snapshot() -> Option<Vec<(u32, Vec<u8>)>> {
 
 /// 把 snapshot 存下的内容整份放回（原来是空的就清空）
 fn restore(items: &[(u32, Vec<u8>)], owner: Option<HWND>) {
+    restore_if(items, owner, || true);
+}
+
+/// 同 restore，但打开剪贴板后（别的程序写不进来了）先问 still：不对就不动，返回 false
+fn restore_if(items: &[(u32, Vec<u8>)], owner: Option<HWND>, still: impl FnOnce() -> bool) -> bool {
     if !open_clipboard(owner) {
         crate::log!(Warn, "取完选中文字后打不开剪贴板，没能放回原来的内容");
-        return;
+        return false;
+    }
+    if !still() {
+        let _ = unsafe { CloseClipboard() };
+        return false;
     }
     unsafe {
         let _ = EmptyClipboard();
@@ -335,4 +494,5 @@ fn restore(items: &[(u32, Vec<u8>)], owner: Option<HWND>) {
         }
         let _ = CloseClipboard();
     }
+    true
 }

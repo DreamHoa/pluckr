@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { baseNameOf, fileNameFor, filterNotes, imageMarkdown, imagesIn, pastedName, snippetOf, sortNotes, titleOf, uniqueName, whenOf } from "../lib/notes.js";
+import { baseNameOf, fileNameFor, filterNotes, imageMarkdown, imagesIn, pastedName, snippetOf, sortNotes, titleOf, uniqueName, unusedImages, whenOf } from "../lib/notes.js";
 
 test("标题取第一行不空的字，去掉 Markdown 符号", () => {
   assert.equal(titleOf("\n\n  # 周报  \n正文"), "周报");
@@ -77,6 +77,27 @@ test("正文里引用的本地图片：只认 assets/ 下的，解开 %xx", () =
   assert.deepEqual([...imagesIn(text)].sort(), ["assets/a.png", "assets/b.gif", "assets/图 1.png"]);
   assert.deepEqual([...imagesIn(imageMarkdown("我的 图(1).png"))], ["assets/我的 图(1).png"], "写进去的再读出来是同一个名字");
   assert.equal(imageMarkdown("我的 图(1).png"), "![](assets/我的%20图%281%29.png)");
+});
+
+test("正文里引用的本地图片：说明里有转义的 ]、尖括号地址、带标题、有括号、转义、大小写、HTML 的 <img>", () => {
+  const one = (text) => [...imagesIn(text)];
+  assert.deepEqual(one("![a\\]b](assets/x.png) ![[c]](assets/y.png)"), ["assets/x.png", "assets/y.png"]);
+  assert.deepEqual(one('![](<assets/a b.png>) ![](assets/c.png "标题") ![](assets/d(1).png) ![](assets/e\\_f.png)'), ["assets/a b.png", "assets/c.png", "assets/d(1).png", "assets/e_f.png"]);
+  assert.deepEqual(one("![](Assets/X.png)"), ["assets/X.png"]);
+  assert.deepEqual(one(`<img src="assets/a&amp;b.png"> <img width=3 src='assets/c.png'/> <img src=assets/d.png>`), ["assets/a&b.png", "assets/c.png", "assets/d.png"]);
+  // 解不开的 %xx 照原样
+  assert.deepEqual(one("![](assets/100%.png) ![](assets/%FF.png)"), ["assets/100%.png", "assets/%FF.png"]);
+  // 反例：别的文件夹、只写了 data-src
+  assert.deepEqual(one('![](assetsx/a.png) <img data-src="assets/a.png"> ![](/assets/a.png)'), []);
+});
+
+test("没人用的图片：只要提到文件名就算在用，不管什么写法", () => {
+  const unused = (text) => unusedImages(["assets/图 1.png"], ["别的", text]);
+  for (const text of ["![](assets/图%201.png)", "[1]: <assets/图 1.PNG>", "![](assets/%E5%9B%BE%201.png)", "![](assets/图\\ 1.png) ![](assets/图 1.png)", "坏的 %E5 图%201.png"]) {
+    assert.deepEqual(unused(text), [], text);
+  }
+  // 反例：只差名字里一个字
+  assert.deepEqual(unused("![](assets/图%202.png)"), ["assets/图 1.png"]);
 });
 
 test("图片起名：截图按时间，重名加 -1，Windows 不许的字符换掉", () => {

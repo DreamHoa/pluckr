@@ -1,7 +1,7 @@
 <script>
-  // 插件的设置窗口（src-tauri/src/plugin_window.rs 的 open_settings 建；照 uTools，插件设置是单独的窗口）。
+  // 插件的设置窗口（src-tauri/src/plugin_settings_window.rs 的 open 建；照 uTools，插件设置是单独的窗口）。
   // 上面是插件自己的设置页（plugin.json 的 settingsPage，iframe，宿主接口照常能用），下面是按 plugin.json 的 settings 生成的表单。
-  // 表单底部「取消」「保存」，保存后关窗口。要显示哪个插件由 Rust 在页面加载前放进 window.__PLUGIN_SETTINGS__ = { manifest }。
+  // 表单底部「取消」「保存」，保存后窗口留着。要显示哪个插件由 Rust 在页面加载前放进 window.__PLUGIN_SETTINGS__ = { manifest }。
   // 设置项写了 help（说明文字，三五句）的，说明末尾有「了解更多」，点了在旁边弹出卡片（src/MoreLink.svelte）
   import { invoke } from "@tauri-apps/api/core";
   import { tick } from "svelte";
@@ -71,8 +71,7 @@
   // 组标题上有开关、并且关着：这一组的输入框变灰
   const groupOff = (head, n) => head?.key && form[keyOf(head.key, n)] !== "true";
 
-  // 数字：按 min / max 收住，步长默认 1
-  // folder 类型的「选择…」：弹系统的选文件夹对话框；取消不改值
+  // folder 类型的「浏览…」：弹系统的选文件夹对话框；取消不改值
   async function pickFolder(f, k) {
     try {
       const dir = await invoke("pick_folder", { title: f.label });
@@ -82,6 +81,7 @@
     }
   }
 
+  // 数字：按 min / max 收住，步长默认 1
   function setNumber(f, k, n) {
     if (!Number.isFinite(n)) return;
     if (f.min != null) n = Math.max(n, f.min);
@@ -98,40 +98,41 @@
     });
   }
 
-  // 排序：存的是 value 用逗号连起来；存的里面没有的项（插件后来加的）按 options 的顺序跟在后面，不认识的丢掉
-  function orderOf(f) {
+  // 排序：存的是 value 用逗号连起来；存的里面没有的项（插件后来加的）按 options 的顺序跟在后面，不认识的丢掉。
+  // k：这一项的设置键，在可以加多个的组里是带 #n 的（见 keyOf），读写表单都用它，不用 f.key
+  function orderOf(f, k) {
     const values = optionsOf(f).map((o) => o.value);
-    const saved = (form[f.key] ?? "").split(",").filter((v) => values.includes(v));
+    const saved = (form[k] ?? "").split(",").filter((v) => values.includes(v));
     return [...saved, ...values.filter((v) => !saved.includes(v))];
   }
   // 把 value 挪到第 to 位
-  function moveTo(f, value, to) {
-    const list = orderOf(f).filter((v) => v !== value);
+  function moveTo(f, k, value, to) {
+    const list = orderOf(f, k).filter((v) => v !== value);
     list.splice(Math.max(0, Math.min(to, list.length)), 0, value);
-    form[f.key] = list.join(",");
+    form[k] = list.join(",");
   }
   const labelOf = (f, value) => optionsOf(f).find((o) => o.value === value).label;
   // 只列开着的项（选项写了 enabledBy 的，看那个开关；表单里改了开关马上跟着变）。没列出来的项在排好的顺序里位置不动
-  const shownOf = (f) =>
-    orderOf(f).filter((v) => {
+  const shownOf = (f, k) =>
+    orderOf(f, k).filter((v) => {
       const by = optionsOf(f).find((o) => o.value === v).enabledBy;
       return !by || form[by] === "true";
     });
 
   // 拖动排序（照 Pot 的服务列表）：按住一项上下拖，经过别的项就和它换位置，其它项滑开让位（animate:flip）。
   // 用鼠标事件自己做，不用网页的拖放（窗口开着「拖文件进来」时，WebView2 收不到网页自己的拖放）
-  let dragging = $state(null); // { f, value }
-  function startDrag(e, f, value) {
+  let dragging = $state(null); // { k, value }
+  function startDrag(e, f, k, value) {
     if (e.button !== 0) return;
     e.preventDefault();
-    dragging = { f, value };
+    dragging = { k, value };
     const list = e.currentTarget.parentElement;
     const over = (ev) => {
       // 只看上下：鼠标往左右偏出列表也照样换
       const r = list.getBoundingClientRect();
-      const target = shownOf(f)[slotAt(list, "[data-value]", r.left + r.width / 2, ev.clientY)];
+      const target = shownOf(f, k)[slotAt(list, "[data-value]", r.left + r.width / 2, ev.clientY)];
       if (target === undefined || target === value) return;
-      moveTo(f, value, orderOf(f).indexOf(target));
+      moveTo(f, k, value, orderOf(f, k).indexOf(target));
     };
     // 松开、系统打断了这次拖动（pointercancel）、窗口失焦，都算拖完：不然会一直停在拖动的样子、一直跟着鼠标换位置
     const ends = ["pointerup", "pointercancel", "blur"];
@@ -144,27 +145,43 @@
     ends.forEach((type) => window.addEventListener(type, up));
   }
   // 键盘：选中一项按 Alt + ↑ / ↓ 挪
-  function onOrderKey(e, f, value, i) {
+  function onOrderKey(e, f, k, value, i) {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
-    const target = shownOf(f)[i + (e.key === "ArrowUp" ? -1 : 1)];
+    const target = shownOf(f, k)[i + (e.key === "ArrowUp" ? -1 : 1)];
     if (target === undefined) return;
-    moveTo(f, value, orderOf(f).indexOf(target));
+    moveTo(f, k, value, orderOf(f, k).indexOf(target));
     // 列表重排后焦点留在挪动的那一项上，可以接着挪
-    tick().then(() => document.querySelector(`[data-key="${f.key}"][data-value="${value}"]`)?.focus());
+    tick().then(() => document.querySelector(`[data-key="${k}"][data-value="${value}"]`)?.focus());
   }
 
   // 保存：插件自己的设置页先存（helper.onSave，它说有填错的就不往下存），再存表单。存完窗口不关，弹「已保存」；
-  // 失败的提示留着，等用户关
+  // 失败的提示留着，等用户关。
+  // 正在存的时候又点了保存（双击、按住回车）：不同时存两遍，等这次存完再存一次（这期间可能又改过），提示只弹最后一次的结果
+  let saving = false;
+  let again = false;
   async function save() {
+    again = true;
+    if (saving) return;
+    saving = true;
+    let result;
+    while (again) {
+      again = false;
+      result = await saveOnce();
+    }
+    saving = false;
+    notice = result;
+  }
+  async function saveOnce() {
     try {
       if (m.settingsPage) await savePage(frame);
       if (m.settings.length) await invoke("save_plugin_settings", { id: m.id, values: $state.snapshot(form) });
-      notice = { ok: true, text: L("已保存", "Saved") };
+      return { ok: true, text: L("已保存", "Saved") };
     } catch (e) {
       const why = e?.timeout ? L("设置页未响应", "The settings page didn't respond") : (e?.message ?? e);
-      notice = { ok: false, text: L(`保存失败：${why}`, `Couldn't save: ${why}`) };
-      logError(`插件 ${m.id} 设置保存失败：${notice.text}`);
+      const text = L(`保存失败：${why}`, `Couldn't save: ${why}`);
+      logError(`插件 ${m.id} 设置保存失败：${text}`);
+      return { ok: false, text };
     }
   }
 
@@ -299,18 +316,18 @@
                       </select>
                     {:else if f.type === "order"}
                       <div class="order" role="list" aria-label={L(`${f.label}（拖动排序，或选中后按 Alt+上下方向键）`, `${f.label} (drag to reorder, or select and press Alt+Up/Down)`)}>
-                        {#each shownOf(f) as value, i (value)}
+                        {#each shownOf(f, k) as value, i (value)}
                           <div
                             id="order-{k}-{value}"
                             role="button"
                             aria-roledescription={L("可拖动的项", "draggable item")}
                             aria-label={labelOf(f, value)}
-                            data-key={f.key}
+                            data-key={k}
                             data-value={value}
                             tabindex="0"
-                            class:dragging={dragging?.f === f && dragging.value === value}
-                            onpointerdown={(e) => startDrag(e, f, value)}
-                            onkeydown={(e) => onOrderKey(e, f, value, i)}
+                            class:dragging={dragging?.k === k && dragging.value === value}
+                            onpointerdown={(e) => startDrag(e, f, k, value)}
+                            onkeydown={(e) => onOrderKey(e, f, k, value, i)}
                             animate:flip={{ duration: moveMs() }}
                           >
                             <span class="grip" aria-hidden="true">⋮⋮</span>

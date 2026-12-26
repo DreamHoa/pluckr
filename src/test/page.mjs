@@ -71,9 +71,15 @@ let enterCb = null, detachCb = null, lastEnter = null;
 const outCbs = [], saveCbs = [];
 const rule = (list, url) => list.find((r) => url.includes(r.match));
 const noFile = (n) => { throw new Error("「" + n + "」不存在"); };
+// Windows 的文件名不分大小写：同名的不管大小写都算同一个，返回它现在的写法
+const fileKey = (n) => [...files.keys()].find((k) => k.toLowerCase() === n.toLowerCase());
+const put = (n, f) => { files.delete(fileKey(n)); files.set(n, f); };
+// 测试里写 window.__testHost.fail["files.write"] = "磁盘已满"，这个接口就一直报这个错，删掉就好了
+const fail = {};
+const mayFail = (method) => { if (fail[method]) throw new Error(fail[method]); };
 const call = (method) => async (args) => { rec(method, args); return null; };
 window.__testHost = {
-  calls, errors, files,
+  calls, errors, files, fail,
   // 和真的一样：插件登记得晚，登记时补发最近一次（见 src-tauri/src/protocol.rs 的 SDK）
   enter: (payload) => { lastEnter = { code: "", text: "", type: "direct", files: [], where: "panel", ...payload }; return enterCb?.(lastEnter); },
   out: () => Promise.allSettled(outCbs.map(async (cb) => cb())),
@@ -111,36 +117,50 @@ window.helper = {
   },
   db: {
     get: async (k) => (db.has(k) ? structuredClone(db.get(k)) : null),
-    set: async (k, v) => { db.set(k, structuredClone(v)); },
+    set: async (k, v) => { mayFail("db.set"); db.set(k, structuredClone(v)); },
     remove: async (k) => { db.delete(k); },
   },
   files: {
-    // 名字是相对路径（"a.md"、".trash/1-a.md"）；list 只列 dir 这一层的文件，name 不带 dir
+    // 名字是相对路径（"a.md"、".trash/1-a.md"）；list 只列 dir 这一层的文件，name 不带 dir。
+    // text 是 null 的 = 太大，读不出内容
     list: async (o = {}) => {
       const prefix = o.dir ? o.dir + "/" : "";
       return [...files]
         .filter(([path]) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/"))
-        .map(([path, f]) => ({ name: path.slice(prefix.length), size: f.text.length, modified: f.modified, ...(o.withText ? { text: f.text } : {}) }));
+        .map(([path, f]) => ({ name: path.slice(prefix.length), size: f.text?.length ?? 5e6, modified: f.modified, ...(o.withText ? { text: f.text } : {}) }));
     },
-    read: async (n) => (files.has(n) ? files.get(n).text : noFile(n)),
-    write: async (n, text) => { rec("files.write", { name: n }); files.set(n, { text, modified: Date.now() }); },
+    read: async (n) => {
+      if (!fileKey(n)) noFile(n);
+      const { text } = files.get(fileKey(n));
+      if (text == null) throw new Error("「" + n + "」不是 UTF-8 编码");
+      return text;
+    },
+    // create：已有同名的就不写，返回 false；写成了返回 true
+    write: async (n, text, o = {}) => {
+      rec("files.write", { name: n, ...(o.create ? { create: true } : {}) });
+      mayFail("files.write");
+      if (o.create && fileKey(n)) return false;
+      put(n, { text, modified: Date.now() });
+      return o.create ? true : null;
+    },
     // 二进制文件的 text 记成「bytes:长度」，测试用它认出写进去的是图片
     writeBytes: async (n, data) => {
       const bytes = new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength);
       rec("files.writeBytes", { name: n, size: bytes.length });
-      files.set(n, { text: "bytes:" + bytes.length, modified: Date.now() });
+      put(n, { text: "bytes:" + bytes.length, modified: Date.now() });
     },
-    copyIn: async (path, n) => { rec("files.copyIn", { path, name: n }); files.set(n, { text: "copied:" + path, modified: Date.now() }); },
-    copyOut: async (n, path) => { rec("files.copyOut", { name: n, path }); if (!files.has(n)) noFile(n); },
+    copyIn: async (path, n) => { rec("files.copyIn", { path, name: n }); put(n, { text: "copied:" + path, modified: Date.now() }); },
+    copyOut: async (n, path) => { rec("files.copyOut", { name: n, path }); if (!fileKey(n)) noFile(n); },
     url: (n) => "/__data__/" + n.split("/").map(encodeURIComponent).join("/"),
     rename: async (a, b) => {
-      if (!files.has(a)) noFile(a);
-      if (files.has(b) && a.toLowerCase() !== b.toLowerCase()) throw new Error("「" + b + "」已存在");
+      mayFail("files.rename");
+      if (!fileKey(a)) noFile(a);
+      if (fileKey(b) && a.toLowerCase() !== b.toLowerCase()) throw new Error("「" + b + "」已存在");
       rec("files.rename", { from: a, to: b });
-      const f = files.get(a); files.delete(a); files.set(b, f);
+      const f = files.get(fileKey(a)); files.delete(fileKey(a)); files.set(b, f);
     },
-    remove: async (n) => { rec("files.remove", { name: n }); if (!files.delete(n)) noFile(n); },
-    trash: async (n) => { rec("files.trash", { name: n }); if (!files.delete(n)) noFile(n); },
+    remove: async (n) => { rec("files.remove", { name: n }); mayFail("files.remove"); if (!files.delete(fileKey(n))) noFile(n); },
+    trash: async (n) => { rec("files.trash", { name: n }); if (!files.delete(fileKey(n))) noFile(n); },
     reveal: async (n = "") => { rec("files.reveal", { name: n }); },
   },
   // 文件搜索：c.fileSearch = { status, results: [{ match: 搜索文字里含的字, items, total }] }，对不上的回空列表；修复后状态变成 ready。
@@ -166,9 +186,9 @@ return { copyButton, copyOnClick }; })());`;
 
 // ───────── 静态文件 ─────────
 
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
+export const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
-// 开着的网页服务：测试中途失败没走到 page.close 的，closeBrowser 一起关
+// 开着的网页服务（含 base.mjs 自己建的）：测试中途失败没走到 page.close 的，closeBrowser 一起关
 const servers = new Set();
 const stop = (server) => {
   servers.delete(server);
@@ -304,7 +324,7 @@ function defaultsOf(dir, lang) {
 const MODS = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
 const NAMED = {
   Enter: [13, "\r"], Escape: [27], Delete: [46], Backspace: [8], Tab: [9], Home: [36], End: [35],
-  ArrowUp: [38], ArrowDown: [40], ArrowLeft: [37], ArrowRight: [39], Backslash: [220, "\\"], F10: [121], ContextMenu: [93],
+  ArrowUp: [38], ArrowDown: [40], ArrowLeft: [37], ArrowRight: [39], Backslash: [220, "\\"], F10: [121], ContextMenu: [93], Space: [32, " "],
 };
 
 // 「Ctrl+Shift+F」「Enter」「Escape」这类写法 → 按下、抬起
@@ -315,7 +335,7 @@ function keyEvents(combo) {
   let key, code, vk, text;
   if (NAMED[name]) {
     [vk, text] = NAMED[name];
-    key = name === "Backslash" ? "\\" : name;
+    key = name === "Backslash" ? "\\" : name === "Space" ? " " : name;
     code = name;
   } else if (/^[A-Za-z]$/.test(name)) {
     key = modifiers & MODS.Shift ? name.toUpperCase() : name.toLowerCase();
@@ -353,7 +373,9 @@ export async function openPage(dir, config = {}) {
     phoneStatus: { enabled: true, running: true, error: null, name: "DESKTOP-7K2M", host: "desktop-7k2m.local", ip: "192.168.1.23", port: 53320, key: "k7Rm2xQp", saveDir: "C:\\Users\\me\\Downloads", apk: true },
     features: manifest.features, defaults, ...config,
   };
-  const server = await serve(abs, full);
+  // 基座页面的测试（base.mjs）自己带网页服务来
+  const server = config.server ?? (await serve(abs, full));
+  servers.add(server);
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const s = (method, params) => send(method, params, sessionId);

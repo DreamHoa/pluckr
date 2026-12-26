@@ -11,16 +11,17 @@ import android.os.Bundle
  * 有 EXTRA_STREAM（文件、图片）走 /file；只有 EXTRA_TEXT 走 /text。
  * 只收 content:// 的文件：file:// 会让本 App 用自己的权限去读那个路径（别的 App 能借它读本 App 自己的私有文件），一律不收。
  */
-class ShareActivity : FlowActivity() {
+class ShareActivity : TransparentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (awaitingPermission) return // 授权框开着时转了屏：等结果，不重新发
         val uris = streamUris(intent)
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         if (uris.isEmpty() && text.isNullOrEmpty()) return finish()
         if (!requireReady()) return finish()
         withNotificationPermission {
-            if (uris.isNotEmpty()) TransferService.sendFiles(this, uris) else TransferService.sendText(this, text!!)
-            finish()
+            if (uris.isNotEmpty()) TransferService.sendFiles(it, uris) else TransferService.sendText(it, text!!)
+            it.finish()
         }
     }
 

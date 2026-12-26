@@ -185,7 +185,6 @@
   // Rust 发 plugins-changed，这里刷新一次（列表里显示关键字）
   listen("plugins-changed", reload);
 
-  // 确认框由 Rust 弹系统对话框
   // 先在删除按钮旁问一句（确认气泡，src/popup.js）
   async function remove(m, button) {
     const ok = await confirmPopup(button, {
@@ -746,7 +745,7 @@
     background: var(--pk-bg-soft);
   }
   /* 右下角的提示 / 导入进度卡片（盖在内容上面，不推动内容） */
-  /* 导入进度的卡片（外框和卡片的样子在 form.css，和 Toast 共用） */
+  /* 导入进度的卡片（外框和卡片的样子在 toast.css，和 Toast 共用） */
   .toast.progress {
     padding-right: 14px;
   }

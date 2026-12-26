@@ -181,6 +181,12 @@
   .pk-copyable {
     cursor: pointer;
   }
+  /* 焦点框画在里面：外面一层常是 overflow: hidden（一行放不下的省略号），画在外面两边会被裁掉 */
+  .pk-copyable:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--pk-accent) 40%, transparent);
+    outline-offset: -2px;
+    border-radius: var(--pk-radius-sm);
+  }
   /* 勾选框画成开关：<input type="checkbox" class="switch">（基座页面和插件页面共用，见 docs/plugin-format.md） */
   input.switch {
     appearance: none;

@@ -48,6 +48,9 @@
     <string name="err_wrong_key">Wrong key</string>
     <string name="err_other">The PC returned an error (%1$d)</string>
     <string name="err_file_unreadable">Couldn\'t read the file</string>
+    <string name="err_storage_full">Not enough storage on this phone</string>
+    <string name="err_file_unsaved">Couldn\'t save the file</string>
+    <string name="err_time_limit">Stopped: system time limit reached</string>
     <string name="err_text_too_large">Text is too large for the clipboard</string>
     <string name="err_local_network">Local network access is off. Turn it on in system settings to connect to the PC</string>
     <string name="clip_empty">Clipboard is empty</string>

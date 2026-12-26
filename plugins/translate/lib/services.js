@@ -2,9 +2,10 @@
 //   id、name：代号和显示名；on：「启用」开关的设置键（plugin.json 的 settings 里这家那一组 section 的 key）
 //   request(文字, 目标语言, 设置) → { url, method, headers, body }（交给 helper.fetch；要签名的几家是 async，返回 Promise）
 //     目标语言是 LANGUAGES 里的代号，各家自己换成自己的写法；原文语言一律让服务自己认（auto）
-//   parse(回应 { status, text }, 设置) → 译文；失败时抛 Error，消息直接显示给用户
-//   partial(到目前为止收到的回应文字) → 到目前为止的译文：能边收边显示的服务才写（现在只有 OpenAI 兼容），
+//   parse(回应 { status, text }, 设置) → 译文；失败时抛 Error，消息直接显示给用户。只管按自己的格式取，缺字段不用自己查（见下面的 checked）
+//   stream() → { push(新到的一段) → 到目前为止的译文 }：能边收边显示的服务才写（现在只有 OpenAI 兼容），
 //     写了就用 helper.fetchStream 发，收完仍把整段文字交给 parse
+//   cut(回应) → 译文是不是没翻完就停了（到了模型的输出长度上限）：会这样停的服务才写
 //   nameKey：可以加多个的服务才写（plugin.json 里它那组 section 写了 "repeat": true），是「名称」设置项的键；
 //     第 n 个（n 从 2 起）的设置键是原名加 #n（如 openaiUrl#2），见 docs/plugin-format.md。展开见下面的 copiesOf
 // 加一家 = 在 SERVICES 里加一段 + 在 plugin.json 里加它的设置项。浏览器和 Node 测试共用，不碰 window。
@@ -63,20 +64,75 @@ const post = (url, headers, body) => ({
   body: JSON.stringify(body),
 });
 
-/** OpenAI 格式的流式回应（SSE：一行一条「data: {…}」，最后是 data: [DONE]）→ 里面的译文。
- *  raw 可以只收到一半：最后一行没收全（还不是完整的 JSON）就先不算，等下一段来了再算 */
-export function sseText(raw) {
-  let out = "";
-  for (const line of raw.split("\n")) {
-    if (!line.startsWith("data:")) continue;
+/** 回应里写的出错原因，没写就是空的：{ error: { message } }、{ error: "…" }，或者整条就是错误 { object: "error", message } */
+const errorOf = (d) => {
+  const e = d?.error ?? (d?.object === "error" ? d : null);
+  if (!e) return "";
+  return typeof e === "string" ? e : String(e.message || e.code || JSON.stringify(e).slice(0, 200));
+};
+
+/** 读 OpenAI 格式的流式回应（SSE：一行一条「data: {…}」，最后是 data: [DONE]）。每一行只解析一次，没收全的那一行留到下一段：
+ *  push(新到的一段) → 到目前为止的译文；
+ *  end() → { text 全部译文, error 服务中途报的错（空 = 没有）, cut 没翻完就停了（到了模型的长度上限） } */
+export function sseReader() {
+  let [rest, text, error, cut] = ["", "", "", false];
+  const read = (line) => {
+    if (!line.startsWith("data:")) return;
+    let d;
     try {
-      out += JSON.parse(line.slice(5)).choices?.[0]?.delta?.content ?? "";
+      d = JSON.parse(line.slice(5));
     } catch {
-      // [DONE]，或者这一行还没收全
+      return; // [DONE]，或者连接断在一行中间
     }
-  }
-  return out;
+    const c = d?.choices?.[0];
+    text += c?.delta?.content ?? "";
+    error ||= errorOf(d);
+    cut ||= c?.finish_reason === "length";
+  };
+  return {
+    push(chunk) {
+      const lines = chunk.split("\n");
+      lines[0] = rest + lines[0];
+      rest = lines.pop();
+      lines.forEach(read);
+      return text;
+    },
+    end() {
+      read(rest); // 最后一行可以没有换行
+      rest = "";
+      return { text, error, cut };
+    },
+  };
 }
+
+/** 流式回应是一行一条 data；不认 stream 的服务、出错时，仍是一整个 JSON */
+const streamed = (res) => res.status === 200 && /^data:/m.test(res.text);
+const readAll = (raw) => {
+  const reader = sseReader();
+  reader.push(raw);
+  return reader.end();
+};
+
+/** 给每家的 parse 兜底：取不到译文（缺字段、是空的）时，回应里写了原因的报原因，没写的报「响应中没有译文」 */
+const checked = (service) => ({
+  ...service,
+  parse(res, ...rest) {
+    let out;
+    try {
+      out = service.parse(res, ...rest);
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e; // TypeError = 读了没有的字段
+    }
+    if (typeof out === "string" && out.trim()) return out;
+    let d;
+    try {
+      d = JSON.parse(res.text);
+    } catch {} // 流式回应不是一整个 JSON
+    const said = errorOf(d) || (typeof d?.message === "string" && !/^(ok|success)$/i.test(d.message) && d.message);
+    if (said) fail(res, said);
+    throw new Error(L("响应中没有译文", "No translation in the response"));
+  },
+});
 
 export const SERVICES = [
   {
@@ -236,18 +292,20 @@ export const SERVICES = [
         },
       );
     },
-    partial: sseText,
+    stream: sseReader,
+    cut: (res) => (streamed(res) ? readAll(res.text).cut : json(res)?.choices?.[0]?.finish_reason === "length"),
     parse: (res) => {
-      // 流式回应是一行一条 data；不认 stream 的服务、出错时，仍是一整个 JSON
-      const streamed = res.status === 200 && /^data:/m.test(res.text);
-      const d = streamed ? null : json(res);
+      if (streamed(res)) {
+        const { text, error } = readAll(res.text);
+        if (error) fail(res, error);
+        return text.trim();
+      }
+      const d = json(res);
       if (res.status !== 200) fail(res, d?.error?.message ?? d?.message);
-      const content = streamed ? sseText(res.text) || null : d?.choices?.[0]?.message?.content;
-      if (typeof content !== "string") throw new Error(L("响应中没有译文", "No translation in the response"));
-      return content.trim();
+      return d.choices[0].message.content.trim();
     },
   },
-];
+].map(checked);
 
 // ───── 阿里云 RPC 签名 ─────
 // 编码照阿里文档：除了 A-Z a-z 0-9 - _ . ~ 都编码，空格是 %20（encodeURIComponent 不编 ! ' ( ) *，补上）

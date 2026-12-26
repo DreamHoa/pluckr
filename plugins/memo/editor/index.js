@@ -9,7 +9,7 @@
 // 工具栏（app.js）的按钮也走这里的命令（format）。
 // Ctrl+D 不绑（CodeMirror 默认是「选中下一个相同的」），留给本软件的「分离成独立窗口」。
 
-import { EditorSelection, EditorState, Facet, RangeSet, StateField, Transaction } from "@codemirror/state";
+import { EditorSelection, EditorState, Facet, RangeSet, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, insertTab } from "@codemirror/commands";
 import { HighlightStyle, LanguageSupport, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
@@ -1001,10 +1001,12 @@ export function createEditor(parent, { onChange, onCursor, onOpenLink, zh, place
   return {
     view,
     text: () => view.state.doc.toString(),
-    // 换成另一条：新的历史（撤销不会撤回到上一条），光标放在 cursor（超出就放末尾），滚动到 scrollTop
-    load(text, cursor = text.length, scrollTop = 0) {
-      const at = Math.min(Math.max(cursor, 0), text.length);
-      view.setState(EditorState.create({ doc: text, selection: EditorSelection.cursor(at), extensions }));
+    // 换成另一条：新的历史（撤销不会撤回到上一条），光标放在 cursor（超出、不写就放末尾），滚动到 scrollTop。
+    // 末尾按建好的文档算：text 里的 \r\n 在文档里只占一个位置
+    load(text, cursor = Infinity, scrollTop = 0) {
+      const doc = Text.of(text.split(/\r\n?|\n/));
+      const at = Math.min(Math.max(cursor, 0), doc.length);
+      view.setState(EditorState.create({ doc, selection: EditorSelection.cursor(at), extensions }));
       requestAnimationFrame(() => (view.scrollDOM.scrollTop = scrollTop));
       onCursor?.();
     },
@@ -1019,6 +1021,7 @@ export function createEditor(parent, { onChange, onCursor, onOpenLink, zh, place
       view.focus();
     },
     insertText(text, pos = view.state.selection.main.head) {
+      pos = Math.min(pos, view.state.doc.length); // 等的时候（如存图片）可能删掉了一些字
       view.dispatch({ changes: { from: pos, insert: text }, selection: { anchor: pos + text.length }, scrollIntoView: true, userEvent: "input" });
       view.focus();
     },

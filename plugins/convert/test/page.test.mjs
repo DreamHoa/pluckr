@@ -169,6 +169,53 @@ test("换算页：切换汇率来源，数值马上换，记住选择", { skip }
   await done(page);
 });
 
+test("换算页：前一家还没回来就换来源，晚到的不盖掉新选的", { skip }, async () => {
+  const page = await open();
+  // 外汇交易中心的回应扣着，等放行。app.js 加载时就把 helper.fetch 拿走了，换掉之后再加载一份
+  await page.eval(`(() => { const real = helper.fetch; window.__held = new Promise((ok) => (window.__release = ok));
+    helper.fetch = async (url, o) => { const r = await real(url, o); if (url.includes("chinamoney")) await window.__held; return r; }; return import("/app.js?held").then(() => true); })()`);
+  await page.eval("void window.__testHost.enter({ code: 'convert', text: '100美元', where: 'window' })");
+  await page.waitFor("window.__testHost.calls.some((c) => c.method === 'fetch')", "在问外汇交易中心");
+  await page.eval("(() => { const e = document.getElementById('source'); e.value = 'ecb'; e.dispatchEvent(new Event('change')); })()");
+  await page.waitFor("document.getElementById('value-CNY').textContent === '670.65'", "欧洲央行的");
+  await page.eval("window.__release()");
+  await page.waitFor("window.__db.get('rates')?.tables.cfets", "晚到的也存下");
+  await page.sleep(50);
+  assert.equal(await value(page, "CNY"), "670.65", "还是欧洲央行的");
+  assert.equal(await page.text("#note"), day());
+  assert.deepEqual(Object.keys((await page.db("rates")).tables).sort(), ["cfets", "ecb"]);
+  assert.equal(await page.db("source"), "ecb");
+  await done(page);
+});
+
+test("换算页：窗口开着时再打开，改过的数值、类别都留着；带着新的内容才换成新的", { skip }, async () => {
+  const last = { kind: "length", inputs: { length: { unit: "in", text: "1" } } };
+  const page = await open({ db: { last } });
+  await page.enter({ code: "convert", where: "window" });
+  await page.click("#kind-weight");
+  await page.type("7");
+  await page.click("#unit-lb"); // 换到别的行，还没打字
+  for (const payload of [{ text: "", type: "direct" }, { text: "换算", type: "keyword" }]) {
+    await page.enter({ code: "convert", where: "window", ...payload });
+    assert.equal(await value(page, "kg"), "7", payload.type);
+    assert.equal(await page.eval("document.activeElement.id"), "value-lb", "输入框还在那一行");
+  }
+  await page.enter({ code: "convert", text: "3 英寸", type: "regex", where: "window" });
+  assert.equal(await value(page, "in"), "3");
+  assert.equal(await value(page, "cm"), "7.62");
+  await page.click("#kind-weight");
+  assert.equal(await value(page, "kg"), "7", "别的类别不动");
+  await done(page);
+});
+
+test("换算页：带着打开的小数照原样填进输入框", { skip }, async () => {
+  const page = await open();
+  await page.enter({ code: "convert", text: "5 ft 10 in", type: "regex", where: "panel" });
+  assert.equal(await value(page, "ft"), "5.83333333333");
+  assert.equal(await value(page, "cm"), "177.8");
+  await done(page);
+});
+
 test("换算页：没有一行一个的复制按钮；临时加的货币在别的行打字后照样跟着变", { skip }, async () => {
   const page = await open({ width: 680, height: 424 });
   await page.enter({ code: "convert", text: "100台币", where: "panel" });

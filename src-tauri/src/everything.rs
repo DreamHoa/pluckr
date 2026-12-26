@@ -7,7 +7,9 @@
 //! - 权限：普通权限读不了 NTFS 文件总表，靠 Everything 服务（安装包装上，src-tauri/windows/hooks.nsh；没装好时插件里给「修复」）。
 //!   命名实例默认找自己名字的服务通道，所以配置里用 service_pipe_name 指向默认服务（在 Windows 上实测）。
 //! - 生命周期：本软件启动、插件启用 → start；插件停用、本软件退出 → stop（`-exit` 会把索引存盘，下次启动 0.25 秒就能查）。
-//!   用户自己开着 Everything（1.4 的默认实例、1.5 测试版的 1.5a）时直接问它，不起第二份；它被关掉了，下次搜索时换成我们自己的。
+//!   用户自己开着 Everything（1.4 的默认实例、1.5 测试版的 1.5a）时直接问它，不起第二份；我们的已经在跑就关掉，不白占约 39 MB 内存。
+//!   它被关掉了，下次搜索时换成我们自己的。
+//! - 启停要几百毫秒到几秒，期间拿着引擎的锁：插件页面等着，面板搜索框不等（search_in_panel），这次先不出文件。
 //! - 查询：Everything 1.4 的窗口消息协议（query_bytes / parse_reply，自己写的，见下面那一节的说明）。结果给面板搜索框（lib.rs 的 search_plugins，插件设置里勾了才查）和「文件搜索」插件（helper.searchFiles）。
 //! - 图标：按扩展名取一次存下（程序、快捷方式这类每个文件图标不同的按路径），见 icon_key。
 #![cfg_attr(not(windows), allow(dead_code))] // 引擎只在 Windows 上跑，纯逻辑在各平台都能测
@@ -15,6 +17,8 @@
 use crate::plugins::Hit;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant, SystemTime};
 
 /// 「文件搜索」插件的 id（plugins/file-search）
 pub const PLUGIN: &str = "file-search";
@@ -418,7 +422,9 @@ pub fn hit(f: &FileItem) -> Hit {
 pub fn act(path: &str, how: How) -> Result<(), String> {
     let p = Path::new(path);
     if !p.exists() {
-        return Err(crate::tr!("找不到「{path}」，可能已移动或删除", "Can't find \"{path}\". It may have been moved or deleted"));
+        // 只写文件名：完整路径很长，显示它的地方窄，后半句会被截掉
+        let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+        return Err(crate::tr!("未找到「{name}」，可能已移动或删除", "Can't find \"{name}\". It may have been moved or deleted"));
     }
     crate::log!(Info, "文件搜索：{how:?} 一个文件");
     #[cfg(windows)]
@@ -449,23 +455,58 @@ pub fn chosen_at_install() -> Option<bool> {
     None
 }
 
+/// 图标存这么久就重新取：换了默认打开程序、程序更新换了图标，最多过这么久跟上
+const ICON_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// 删掉 dir 里 before 之前存的图标；看不出时间的留着
+fn prune_icons(dir: &Path, before: SystemTime) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < before) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// 最多等 wait 拿锁，到点还拿不到就返回 None。标准库的锁不能带时限地等，隔几毫秒试一次
+fn lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>> {
+    let end = Instant::now() + wait;
+    loop {
+        match m.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= end => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
 /// Everything 引擎（AppState 里一份）
 pub struct Engine {
     /// 随安装包带的 everything.exe
     exe: PathBuf,
     /// 数据文件夹 everything/：配置、索引、图标
     dir: PathBuf,
+    /// 在后台线程里按现在的设置调一次 sync（lib.rs 的 sync_file_search）：搜索时发现要起、要关我们的实例，不在搜索里等
+    resync: Box<dyn Fn() + Send + Sync>,
     #[cfg(windows)]
-    inner: std::sync::Mutex<win::Inner>,
+    inner: Mutex<win::Inner>,
 }
 
 impl Engine {
-    pub fn new(exe: PathBuf, dir: PathBuf) -> Self {
+    pub fn new(exe: PathBuf, dir: PathBuf, resync: Box<dyn Fn() + Send + Sync>) -> Self {
         Engine {
             exe,
             dir,
+            resync,
             #[cfg(windows)]
             inner: Default::default(),
+        }
+    }
+
+    /// 清掉存了太久的图标，下次用到重新取。启动时在后台线程调一次
+    pub fn prune_icons(&self) {
+        if let Some(before) = SystemTime::now().checked_sub(ICON_MAX_AGE) {
+            prune_icons(&self.dir.join("icons"), before);
         }
     }
 
@@ -499,6 +540,10 @@ impl Engine {
         let _ = (&self.exe, &self.dir);
         Err(crate::tr!("仅支持 Windows", "Only works on Windows"))
     }
+    pub fn search_in_panel(&self, _text: &str) -> Option<Found> {
+        let _ = &self.resync;
+        None
+    }
     pub fn repair(&self) -> Result<(), String> {
         Err(crate::tr!("仅支持 Windows", "Only works on Windows"))
     }
@@ -510,7 +555,6 @@ mod win {
     use std::cell::RefCell;
     use std::process::{Child, Command};
     use std::sync::Once;
-    use std::time::{Duration, Instant};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -533,6 +577,10 @@ mod win {
     const IS_DB_LOADED: usize = 401;
     /// 一次查询最多等多久（面板每打一个字查一次，Everything 正常几毫秒就回）
     const QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
+    /// 面板搜索最多等引擎的锁多久：前一个字、插件页面的查询几毫秒就完，等得到；在启停 Everything 就等不到，这次不出文件
+    const PANEL_WAIT: Duration = Duration::from_millis(100);
+    /// 搜索时请后台启停一次之后，隔这么久才再请：起不来（exe 被拦、窗口出不来）时不会每打一个字就重来一遍
+    const RESYNC_EVERY: Duration = Duration::from_secs(30);
     /// 回复里的 dwData（我们自己定，Everything 原样带回）
     const REPLY_ID: u32 = 0x5748;
 
@@ -544,6 +592,8 @@ mod win {
         options: Options,
         /// 我们的实例启动时用的配置：和现在的设置不一样（插件设置改过）就重启它
         started_with: Option<String>,
+        /// 搜索时在这之前不再请后台启停（RESYNC_EVERY）；启停成了就清掉
+        resync_after: Option<Instant>,
         /// 我们拉起的进程：-exit 没让它退掉（窗口还没出来就要关）时按它结束
         child: Option<Child>,
     }
@@ -560,10 +610,27 @@ mod win {
             let (on, options) = current();
             inner.enabled = on;
             inner.options = options;
-            if !on {
-                self.stop(&mut inner);
-            } else if other().is_none() {
-                let _ = self.ensure_ours(&mut inner);
+            let _ = self.settle(&mut inner);
+        }
+
+        /// 该跑我们的实例就让它跑着，不该跑（插件停用、用户自己开着 Everything）就关掉
+        fn settle(&self, inner: &mut Inner) -> Result<(), String> {
+            if inner.enabled && other().is_none() {
+                return self.ensure_ours(inner).map(|_| ());
+            }
+            if inner.enabled && ours().is_some() {
+                crate::log!(Info, "文件搜索：用户自己开着 Everything，改问它，关掉我们的实例");
+            }
+            self.stop(inner);
+            Ok(())
+        }
+
+        /// 请后台按现在的情况启停一次，不等它
+        fn ask_resync(&self, inner: &mut Inner) {
+            let now = Instant::now();
+            if inner.resync_after.is_none_or(|t| now >= t) {
+                inner.resync_after = Some(now + RESYNC_EVERY);
+                (self.resync)();
             }
         }
 
@@ -575,17 +642,24 @@ mod win {
             self.stop(&mut inner);
         }
 
-        /// 我们的实例：在跑、并且配置和现在的设置一致就用它；配置不一致（插件设置改过、上次没正常退出留下的）就重启；没在跑就拉起
+        /// 我们的实例在跑、并且配置和现在的设置一致
+        fn ours_ready(&self, inner: &Inner) -> Option<HWND> {
+            ours().filter(|_| inner.started_with.as_deref() == Some(ini_text(&inner.options).as_str()))
+        }
+
+        /// 我们的实例：ours_ready 就用它；配置不一致（插件设置改过、上次没正常退出留下的）就重启；没在跑就拉起
         fn ensure_ours(&self, inner: &mut Inner) -> Result<HWND, String> {
-            let ini = ini_text(&inner.options);
-            if let Some(h) = ours() {
-                if inner.started_with.as_deref() == Some(ini.as_str()) {
-                    return Ok(h);
-                }
+            if let Some(h) = self.ours_ready(inner) {
+                return Ok(h);
+            }
+            if ours().is_some() {
                 crate::log!(Info, "文件搜索：Everything 实例的配置和现在的设置不一致，重启");
                 self.stop(inner);
             }
-            self.start(inner, ini)
+            let r = self.start(inner, ini_text(&inner.options));
+            // 起来了：以后它又没了（被结束），马上能再请；没起来：从现在起过一阵再试
+            inner.resync_after = r.is_err().then(|| Instant::now() + RESYNC_EVERY);
+            r
         }
 
         /// 拉起我们的实例：配置写不进、程序起不来、窗口 3 秒内没出来都算失败（不启动、不记成已用的配置）
@@ -650,14 +724,26 @@ mod win {
             while ours().is_some() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            if ours().is_none() {
+                inner.resync_after = None;
+            }
         }
 
         /// 现在要问的 Everything（窗口，是不是我们的）：用户自己开着的优先，否则我们的
         fn target(&self, inner: &mut Inner) -> Result<(HWND, bool), String> {
-            if let Some(h) = other() {
-                return Ok((h, false));
+            match self.users(inner) {
+                Some(h) => Ok((h, false)),
+                None => self.ensure_ours(inner).map(|h| (h, true)),
             }
-            self.ensure_ours(inner).map(|h| (h, true))
+        }
+
+        /// 用户自己开着的 Everything。我们的实例这时用不着了，还在跑就请后台关掉
+        fn users(&self, inner: &mut Inner) -> Option<HWND> {
+            let h = other()?;
+            if ours().is_some() {
+                self.ask_resync(inner);
+            }
+            Some(h)
         }
 
         fn status_of(&self, hwnd: HWND, ours: bool) -> Status {
@@ -693,7 +779,34 @@ mod win {
             if !inner.enabled {
                 return Err(crate::tr!("文件搜索已停用", "File search is turned off"));
             }
-            let (hwnd, ours) = self.target(&mut inner)?;
+            let target = self.target(&mut inner)?;
+            self.ask(&inner, target, text, kind, sort, offset, max)
+        }
+
+        /// 面板搜索框要的文件。和应用、插件功能合成一次返回，所以不等 Everything 启停：正在启停、或我们的实例没在跑，
+        /// 就返回 None（没在跑的请后台拉起，用户接着打字就有了）
+        pub fn search_in_panel(&self, text: &str) -> Option<Found> {
+            let mut inner = lock_within(&self.inner, PANEL_WAIT)?;
+            if !inner.enabled {
+                return None;
+            }
+            let target = match self.users(&mut inner) {
+                Some(h) => (h, false),
+                None => match self.ours_ready(&inner) {
+                    Some(h) => (h, true),
+                    None => {
+                        self.ask_resync(&mut inner);
+                        return None;
+                    }
+                },
+            };
+            self.ask(&inner, target, text, Kind::All, SortBy::Modified, 0, PANEL_MAX).ok()
+        }
+
+        /// 向 target（窗口，是不是我们的）查一次
+        #[allow(clippy::too_many_arguments)]
+        fn ask(&self, inner: &Inner, target: (HWND, bool), text: &str, kind: Kind, sort: SortBy, offset: u32, max: u32) -> Result<Found, String> {
+            let (hwnd, ours) = target;
             let status = self.status_of(hwnd, ours);
             if status != Status::Ready {
                 return Ok(Found::empty(status));
@@ -737,10 +850,7 @@ mod win {
             }
             let mut inner = self.inner.lock().unwrap();
             self.stop(&mut inner);
-            if inner.enabled {
-                self.ensure_ours(&mut inner)?;
-            }
-            Ok(())
+            self.settle(&mut inner)
         }
     }
 
@@ -851,10 +961,10 @@ mod win {
             }
             let _ = DestroyWindow(reply);
             if sent.0 == 0 || r == 0 {
-                return Err("Everything 没有接收查询".into());
+                return Err(crate::tr!("Everything 没有接收查询", "Everything didn't accept the query"));
             }
-            let data = got.ok_or("等 Everything 回复超时")?;
-            parse_reply(&data, max).ok_or_else(|| "Everything 的回复不对（不完整或条数不符）".into())
+            let data = got.ok_or_else(|| crate::tr!("等 Everything 回复超时", "Timed out waiting for Everything to reply"))?;
+            parse_reply(&data, max).ok_or_else(|| crate::tr!("Everything 的回复不对（不完整或条数不符）", "Everything sent a bad reply (incomplete, or the wrong number of results)"))
         }
     }
 
@@ -898,6 +1008,50 @@ mod win {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn panel_waits_for_a_short_query_but_not_for_a_start_or_stop() {
+        let m = Mutex::new(1);
+        assert_eq!(lock_within(&m, Duration::ZERO).as_deref(), Some(&1));
+        std::thread::scope(|s| {
+            let hold = |ms| {
+                let (locked, ready) = std::sync::mpsc::channel();
+                let m = &m;
+                s.spawn(move || {
+                    let _guard = m.lock().unwrap();
+                    locked.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(ms));
+                });
+                ready.recv().unwrap();
+            };
+            // 前一个查询占着几十毫秒：等得到
+            hold(30);
+            assert!(lock_within(&m, Duration::from_secs(5)).is_some());
+            // 在启停：到点就走，不等它完
+            hold(1500);
+            let start = Instant::now();
+            assert!(lock_within(&m, Duration::from_millis(50)).is_none());
+            assert!(start.elapsed() < Duration::from_millis(1000), "{:?}", start.elapsed());
+        });
+    }
+
+    #[test]
+    fn only_icons_older_than_the_limit_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("pluckr-file-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        let save = |name: &str, age: Duration| {
+            let f = std::fs::File::create(dir.join("icons").join(name)).unwrap();
+            f.set_modified(SystemTime::now() - age).unwrap();
+        };
+        // 只差一分钟
+        save("old.png", ICON_MAX_AGE + Duration::from_secs(60));
+        save("recent.png", ICON_MAX_AGE - Duration::from_secs(60));
+        Engine::new(PathBuf::new(), dir.clone(), Box::new(|| {})).prune_icons();
+        let left: Vec<_> = std::fs::read_dir(dir.join("icons")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["recent.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn query_adds_everything_filter_before_text() {

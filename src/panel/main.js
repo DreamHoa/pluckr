@@ -1,5 +1,6 @@
 import { mount } from "svelte";
 import "../theme.css";
+import "../toast.css";
 import "../logger.js";
 import { initLang } from "../i18n.svelte.js";
 import Panel from "./Panel.svelte";

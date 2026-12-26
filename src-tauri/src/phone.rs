@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -223,13 +223,58 @@ fn numbered(name: &str, n: u32) -> String {
     format!("{stem} ({n}){ext}")
 }
 
-/// 选名字、建 .part、改成最终名这几步一次只让一个上传做：「最终名不存在」和「建 .part」之间别人改了名的话，两个同名文件会互相盖掉
-static NAMING: Mutex<()> = Mutex::new(());
+/// 正在收的 .part（引擎里一份，换设置重开服务、停用后还在传的都算）。退出软件时按这份删，不按扩展名扫文件夹：那里可能有别的软件的 .part。
+/// 选名字、建 .part、改成最终名这几步也都拿着这把锁，一次只让一个上传做：「最终名不存在」和「建 .part」之间别人改了名的话，
+/// 两个同名文件会互相盖掉
+#[derive(Default)]
+struct Parts(Mutex<PartList>);
+
+#[derive(Default)]
+struct PartList {
+    /// 正在退出：.part 都删了，不再建新的，也不再改成最终名
+    closed: bool,
+    open: Vec<PathBuf>,
+}
+
+impl Parts {
+    fn lock(&self) -> MutexGuard<'_, PartList> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// 退出软件：正在改名的那个先等它改完（已经收全了），其余没收完的删掉。
+    /// 收的那个线程还开着文件也删得掉：标准库打开文件时允许别人删
+    fn close(&self) {
+        let mut list = self.lock();
+        list.closed = true;
+        for part in std::mem::take(&mut list.open) {
+            let r = std::fs::remove_file(&part);
+            crate::log!(Info, "手机互传：退出时文件没收完，删掉已收的部分：{r:?}");
+        }
+    }
+}
+
+impl PartList {
+    /// 退出时已经删掉了的报错，不接着往下做
+    fn check(&self) -> io::Result<()> {
+        if self.closed { Err(io::Error::other("Pluckr is closing")) } else { Ok(()) }
+    }
+
+    /// 没收完或存不成：删掉 .part
+    fn discard(&mut self, part: &Path) {
+        self.open.retain(|p| p != part);
+        let _ = std::fs::remove_file(part);
+    }
+}
 
 /// 在 dir 里建 `<最终名>.part`（重名就换 (1)、(2)…；最终名或它的 .part 已存在都算重名，同时来的两个同名文件也不会撞）。
 /// 返回（文件，.part 路径）
-fn create_part(dir: &Path, name: &str) -> io::Result<(File, PathBuf)> {
-    let _naming = NAMING.lock().unwrap_or_else(|e| e.into_inner());
+fn create_part(parts: &Parts, dir: &Path, name: &str) -> io::Result<(File, PathBuf)> {
+    let mut list = parts.lock();
+    list.check()?;
     for n in 0..10_000 {
         let candidate = numbered(name, n);
         let target = dir.join(&candidate);
@@ -238,7 +283,10 @@ fn create_part(dir: &Path, name: &str) -> io::Result<(File, PathBuf)> {
         }
         let part = dir.join(format!("{candidate}.part"));
         match OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(f) => return Ok((f, part)),
+            Ok(f) => {
+                list.open.push(part.clone());
+                return Ok((f, part));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -710,6 +758,36 @@ struct Shared {
     apk: PathBuf,
     /// 最近一次 GET /clipboard 的结果，GET /clipboard/file/<序号> 按它取
     snapshot: Mutex<Vec<Arc<Item>>>,
+    parts: Arc<Parts>,
+    denied: Mutex<Repeats>,
+}
+
+/// 同一种事连着发生时少记几行日志：一分钟里只在第 1、10、100… 次时记。
+/// 密钥不对的请求谁都能发，每次都记的话同一局域网里的设备能把日志冲掉
+#[derive(Default)]
+struct Repeats {
+    since: Option<Instant>,
+    count: u32,
+}
+
+impl Repeats {
+    /// 又发生了一次；这次要记就返回这一分钟里的第几次
+    fn hit(&mut self, now: Instant) -> Option<u32> {
+        if self.since.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60)) {
+            *self = Repeats { since: Some(now), count: 0 };
+        }
+        self.count = self.count.saturating_add(1);
+        (10u32.pow(self.count.ilog10()) == self.count).then_some(self.count)
+    }
+}
+
+/// 写进日志的请求：方法和路径是对方给的，可能很长，只留开头
+fn brief(req: &Request) -> String {
+    let cut = |s: &str, max: usize| match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    };
+    format!("{} {}", cut(&req.method, 16), cut(&req.path, 64))
 }
 
 type Conn<'a> = (&'a mut TcpStream, &'a Request);
@@ -726,7 +804,7 @@ impl Shared {
             }
         };
         let reply = self.route(&mut stream, &req);
-        crate::log!(Debug, "手机互传：{} {} → {}", req.method, req.path, reply.status);
+        crate::log!(Debug, "手机互传：{} → {}", brief(&req), reply.status);
         let _ = write_reply(&mut stream, reply);
         // 请求体没读完就回话（密钥不对、太大…）时，直接关连接会让对方收到「连接被重置」而看不到回应：先告诉对方发完了，再把还在路上的字节读掉一点
         let _ = stream.shutdown(std::net::Shutdown::Write);
@@ -742,7 +820,9 @@ impl Shared {
     fn route(&self, stream: &mut TcpStream, req: &Request) -> Reply {
         let is_app = req.method == "GET" && req.path == "/app";
         if !is_app && !authorized(req, &self.cfg.key) {
-            crate::log!(Warn, "手机互传：密钥不对（{} {}）", req.method, req.path);
+            if let Some(n) = self.denied.lock().unwrap().hit(Instant::now()) {
+                crate::log!(Warn, "手机互传：密钥不对（{}），这一分钟里第 {n} 次", brief(req));
+            }
             return Reply::error(401, crate::tr!("密钥错误", "Wrong key"));
         }
         let conn = (stream, req);
@@ -824,7 +904,7 @@ impl Shared {
         }
         Self::continue_100(&mut conn);
 
-        let mut sink = FileSink { dir: &self.cfg.save_dir, out: None };
+        let mut sink = FileSink { dir: &self.cfg.save_dir, parts: &self.parts, out: None };
         let mut parser = Multipart::new(&boundary);
         let result = pump(conn.0, &conn.1.leftover, len, |c| parser.feed(c, &mut sink));
         let fail = |sink: FileSink, status: u16, msg: String| {
@@ -838,10 +918,8 @@ impl Shared {
             }
             Err(PumpError::Sink(MpError::Bad)) => return fail(sink, 400, crate::tr!("请求格式无效", "Malformed request")),
             Err(PumpError::Sink(MpError::Io(e))) => {
-                crate::log!(Warn, "手机互传：写文件失败：{e}");
-                let msg = crate::tr!("无法保存文件到「{}」：{e}", "Couldn't save the file to \"{}\": {e}", self.cfg.save_dir.display());
-                self.host.notify_error(&msg);
-                return fail(sink, 500, msg);
+                sink.discard();
+                return self.save_failed(e);
             }
             Ok(()) => {}
         }
@@ -857,13 +935,18 @@ impl Shared {
                 self.host.notify_file(&path);
                 Reply::json(200, json!({ "ok": true, "name": name }))
             }
-            Err(e) => {
-                crate::log!(Warn, "手机互传：保存文件失败：{e}");
-                let msg = crate::tr!("无法保存文件到「{}」：{e}", "Couldn't save the file to \"{}\": {e}", self.cfg.save_dir.display());
-                self.host.notify_error(&msg);
-                Reply::error(500, msg)
-            }
+            Err(e) => self.save_failed(e),
         }
+    }
+
+    fn save_failed(&self, e: io::Error) -> Reply {
+        crate::log!(Warn, "手机互传：保存文件失败：{e}");
+        let msg = crate::tr!("无法保存文件到「{}」：{e}", "Couldn't save the file to \"{}\": {e}", self.cfg.save_dir.display());
+        // 用户自己退出软件时没收完的不弹通知
+        if !self.parts.closed() {
+            self.host.notify_error(&msg);
+        }
+        Reply::error(500, msg)
     }
 
     /// GET /clipboard：读剪贴板（文件 → 文字 → 图片），结果记成快照。图片也当「文件」回，名字 clipboard-年月日-时分秒.png
@@ -973,6 +1056,7 @@ fn list_json(items: &[Arc<Item>]) -> Vec<Value> {
 /// 接 multipart 里 file 字段的内容：写进 `<名>.part`
 struct FileSink<'a> {
     dir: &'a Path,
+    parts: &'a Parts,
     out: Option<PartFile>,
 }
 
@@ -987,7 +1071,7 @@ struct PartFile {
 impl MpSink for FileSink<'_> {
     fn start(&mut self, filename: &str) -> io::Result<()> {
         let base = sanitize_name(filename);
-        let (file, part) = create_part(self.dir, &base)?;
+        let (file, part) = create_part(self.parts, self.dir, &base)?;
         self.out = Some(PartFile { file, part, base, size: 0 });
         Ok(())
     }
@@ -1005,7 +1089,7 @@ impl FileSink<'_> {
     fn discard(self) {
         if let Some(out) = self.out {
             drop(out.file);
-            let _ = std::fs::remove_file(&out.part);
+            self.parts.lock().discard(&out.part);
         }
     }
 
@@ -1013,11 +1097,12 @@ impl FileSink<'_> {
     fn finish(self) -> io::Result<(PathBuf, String, u64)> {
         let out = self.out.ok_or_else(|| io::Error::other("no file"))?;
         drop(out.file);
+        let mut list = self.parts.lock();
+        list.check()?;
         // 标上「来自网络」（Mark of the Web，照浏览器下载）：exe 打开前过 SmartScreen、Office 文档进受保护视图。
         // 写在 .part 上，改名时跟着走；写不上不影响收文件
         #[cfg(windows)]
         let _ = std::fs::write(format!("{}:Zone.Identifier", out.part.display()), "[ZoneTransfer]\r\nZoneId=3\r\n");
-        let _naming = NAMING.lock().unwrap_or_else(|e| e.into_inner());
         // 收的这段时间里最终名被别人占了（用户自己放了同名文件）就接着往后排号，不盖掉。
         // std 的 rename 在 Windows 上会替换已有的文件：先用 create_new 占住最终名（已存在就失败，原子的），再改名盖上自己占的这个空文件
         let mut last = Err(io::Error::other("too many files with the same name"));
@@ -1032,16 +1117,17 @@ impl FileSink<'_> {
                     break;
                 }
             }
-            // 杀毒软件刚扫到 .part 时改名会短暂被拒：plugins::rename 稍等重试
-            last = crate::plugins::rename(&out.part, &target).map(|_| (target.clone(), name, out.size));
+            // 杀毒软件刚扫到 .part 时改名会短暂被拒：fsutil::rename 稍等重试
+            last = crate::fsutil::rename(&out.part, &target).map(|_| (target.clone(), name, out.size));
             if last.is_err() {
                 let _ = std::fs::remove_file(&target);
             }
             break;
         }
         if last.is_err() {
-            let _ = std::fs::remove_file(&out.part);
+            list.discard(&out.part);
         }
+        list.open.retain(|p| *p != out.part);
         last
     }
 }
@@ -1056,10 +1142,10 @@ struct Server {
 }
 
 impl Server {
-    fn start(cfg: &Config, host: Arc<dyn Host>, apk: PathBuf) -> io::Result<Server> {
+    fn start(cfg: &Config, host: Arc<dyn Host>, apk: PathBuf, parts: Arc<Parts>) -> io::Result<Server> {
         let listener = TcpListener::bind(("0.0.0.0", cfg.port))?;
         let port = listener.local_addr()?.port();
-        let shared = Arc::new(Shared { cfg: cfg.clone(), host, apk, snapshot: Mutex::new(Vec::new()) });
+        let shared = Arc::new(Shared { cfg: cfg.clone(), host, apk, snapshot: Mutex::new(Vec::new()), parts, denied: Mutex::default() });
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let active = Arc::new(AtomicUsize::new(0));
@@ -1147,12 +1233,13 @@ pub struct Status {
 pub struct Engine {
     host: Arc<dyn Host>,
     apk: PathBuf,
+    parts: Arc<Parts>,
     state: Mutex<State>,
 }
 
 impl Engine {
     pub fn new(host: Arc<dyn Host>, apk: PathBuf) -> Engine {
-        Engine { host, apk, state: Mutex::new(State::default()) }
+        Engine { host, apk, parts: Arc::default(), state: Mutex::new(State::default()) }
     }
 
     /// 按设置开、关或重开服务：设置在拿到锁以后才读（read），连着改几次，最后执行的那次读到的一定是最新的；
@@ -1173,7 +1260,7 @@ impl Engine {
         }
         st.error = None;
         let Some(cfg) = want else { return };
-        match Server::start(&cfg, self.host.clone(), self.apk.clone()) {
+        match Server::start(&cfg, self.host.clone(), self.apk.clone(), self.parts.clone()) {
             Ok(server) => {
                 let ip = self.host.lan_ip();
                 let announcement = self.host.announce(&cfg.name, ip, server.port);
@@ -1208,11 +1295,12 @@ impl Engine {
         r.ip = ip;
     }
 
-    /// 退出软件时：撤销电脑名宣告，关监听
+    /// 退出软件时：撤销电脑名宣告，关监听，删掉没收完的文件（停用、换设置时不删，让正在传的传完）
     pub fn shutdown(&self) {
         if let Some(r) = self.state.lock().unwrap().running.take() {
             stop_running(r);
         }
+        self.parts.close();
     }
 
     /// 服务开着时，名字、端口、密钥、保存位置按正在生效的那份报（刚保存的设置可能还没生效，见 pending）；没开着按设置报
@@ -1266,9 +1354,7 @@ impl Host for AppHost {
     }
 
     fn write_text(&self, text: &str) -> Result<(), String> {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
-        let _clipboard = crate::clipboard::exclusive();
-        self.0.clipboard().write_text(text.to_string()).map_err(|e| e.to_string())
+        crate::clipboard::write_text(&self.0, text)
     }
 
     #[cfg_attr(not(windows), allow(unused_variables))]
@@ -1374,7 +1460,7 @@ mod tests {
             let apk = dir.join("pluckr.apk");
             let host = Arc::new(Fake::default());
             let cfg = Config { name: "test-pc".into(), port: 0, key: KEY_OK.into(), save_dir: save };
-            let server = Server::start(&cfg, host.clone(), apk.clone()).unwrap();
+            let server = Server::start(&cfg, host.clone(), apk.clone(), Arc::default()).unwrap();
             Rig { host, server: Some(server), dir, apk }
         }
 
@@ -1510,6 +1596,28 @@ mod tests {
         assert_eq!(rig.req("GET", "/clipboard", Some("Abcd1235"), &[], b"").status, 401);
         assert!(rig.events().is_empty(), "剪贴板和通知都没被碰：{:?}", rig.events());
         assert!(rig.saved().is_empty());
+    }
+
+    #[test]
+    fn repeated_denials_are_logged_by_powers_of_ten_each_minute() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut r = Repeats::default();
+        let logged: Vec<u32> = (0..1500).filter_map(|_| r.hit(at(1))).collect();
+        assert_eq!(logged, [1, 10, 100, 1000]);
+        // 还差一秒到一分钟：接着数
+        assert_eq!(r.hit(at(60)), None);
+        // 满一分钟：重新数，头一次又记
+        assert_eq!(r.hit(at(61)), Some(1));
+    }
+
+    #[test]
+    fn logged_request_is_cut_short() {
+        let req = |path: String| Request { method: "GET".into(), path, headers: Vec::new(), leftover: Vec::new() };
+        // 正好 64 字的原样（中文按字数算，不会从一个字中间截断）
+        assert_eq!(brief(&req("字".repeat(64))), format!("GET {}", "字".repeat(64)));
+        assert_eq!(brief(&req("字".repeat(65))), format!("GET {}…", "字".repeat(64)));
+        assert_eq!(brief(&Request { method: "X".repeat(9000), ..req("/a".into()) }), format!("{}… /a", "X".repeat(16)));
     }
 
     #[test]
@@ -2147,6 +2255,55 @@ mod tests {
         let st = engine.status(&Options { enabled: false, ..engine_opts(other, "k2") });
         assert!(!st.running && !st.enabled && st.error.is_none());
         engine.shutdown();
+    }
+
+    /// 开始传一个文件，传到一半停住；返回连接和剩下没发的字节
+    fn half_upload(port: u16, dir: &Path, name: &str) -> (TcpStream, Vec<u8>) {
+        let (ct, body) = multipart(&format!("; filename=\"{name}\""), &[7u8; 5000]);
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(&head("POST", "/file", Some("k1"), &[("Content-Type", &ct)], body.len())).unwrap();
+        s.write_all(&body[..2000]).unwrap();
+        let part = dir.join(format!("{name}.part"));
+        assert!(wait_for(|| part.metadata().is_ok_and(|m| m.len() > 0)), "收到一半时有 .part");
+        (s, body[2000..].to_vec())
+    }
+
+    #[test]
+    fn turning_off_lets_the_upload_finish_but_quitting_removes_the_part() {
+        let dir = temp("quit-part");
+        let host = Arc::new(Fake::default());
+        let engine = Engine::new(host.clone(), PathBuf::from("none.apk"));
+        let opts = |port| Options { save_dir: dir.to_string_lossy().into_owned(), ..engine_opts(port, "k1") };
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        // 用户自己的 .part（别的软件没下完的）不能动
+        std::fs::write(dir.join("mine.part"), b"mine").unwrap();
+        let port = free_port();
+        engine.sync(|| opts(port));
+        // 停用：正在传的让它传完
+        let (mut s, rest) = half_upload(port, &dir, "a.bin");
+        engine.sync(|| Options { enabled: false, ..opts(port) });
+        s.write_all(&rest).unwrap();
+        assert_eq!(read_resp(&mut s).status, 200);
+        assert_eq!(names(), ["a.bin", "mine.part"]);
+        // 退出软件：没传完的删掉；停用前开始传的也算
+        let port = free_port();
+        engine.sync(|| opts(port));
+        let (mut before, rest_before) = half_upload(port, &dir, "b.bin");
+        let port = free_port();
+        engine.sync(|| opts(port));
+        let (_after, _) = half_upload(port, &dir, "c.bin");
+        engine.shutdown();
+        assert_eq!(names(), ["a.bin", "mine.part"]);
+        // 退出途中手机又把剩下的发完了：不留下空文件，也不弹「无法保存」
+        before.write_all(&rest_before).unwrap();
+        let _ = read_resp(&mut before);
+        assert_eq!(names(), ["a.bin", "mine.part"]);
+        assert!(!host.events.lock().unwrap().iter().any(|e| e.starts_with("error:")), "{:?}", host.events.lock().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

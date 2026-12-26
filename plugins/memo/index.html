@@ -112,6 +112,12 @@
       #list .time {
         margin-right: 6px;
       }
+      /* 有文件没显示（太大、读不出内容）：列表底下一句话 */
+      #unreadable {
+        padding: 8px 14px;
+        font-size: var(--pk-fs-caption);
+        color: var(--pk-text-muted);
+      }
       /* ── 最近删除（照 Google Keep、Apple 备忘录）：左栏底部的入口、进去后左栏顶部的「← 最近删除」、右边的只读内容 ── */
       #trash-entry {
         display: flex;
@@ -295,9 +301,10 @@
         padding: 0 8px;
         flex: none;
       }
+      /* 单独一行：工具栏占满时放在它旁边会被挤得看不见 */
       #error {
-        flex: 1 1 0;
-        min-width: 0;
+        flex: none;
+        padding: 0 24px 4px;
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
@@ -409,6 +416,7 @@
         </div>
         <div id="empty" hidden></div>
         <ul id="list" tabindex="0"></ul>
+        <div id="unreadable" hidden></div>
         <button id="trash-entry">
           <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></svg>
           <span id="trash-label"></span>
@@ -438,11 +446,11 @@
             <span class="sep"></span>
             <button id="insert" class="icon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
           </div>
-          <span id="error" hidden></span>
           <button id="more" class="icon">
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>
           </button>
         </div>
+        <div id="error" hidden></div>
         <div id="editor"></div>
         <div id="trash-view" hidden>
           <div id="trash-bar" hidden>

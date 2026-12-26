@@ -4,7 +4,7 @@
 // 写法：+ - * / × ÷ ^ %，两个数之间的字母 x / X 也当乘号（720x480），半角 / 全角括号，全角数字和符号，
 // 千分位逗号（1,234.5），结尾的 = 可有可无。显示（排版）时一律换成半角的 + - * / ^ %（× 也显示成 *）。
 // 百分号照 Windows 计算器、Numi：a + b% = a × (1 + b/100)，a - b% 同理；其它地方 b% = b/100（200*15% = 30）。
-// 结果按 12 位有效数字取整再显示，0.1+0.2 显示 0.3。
+// 结果按 15 位有效数字取整再显示，0.1+0.2 显示 0.3；加减的误差当场去掉（见 add）。
 
 import { L } from "./lang.js";
 
@@ -41,6 +41,19 @@ function tokenize(s) {
 
 class CalcError extends Error {}
 
+/**
+ * 加减。浮点数存不准小数，两个相近的数相减会把很小的误差放大：85 - 82.6 得 2.4000000000000057，最后只按 15 位取整去不掉。
+ * 所以按较大的那个数的第 15 位对齐；离得不够近的说明不是误差（如除不尽的小数），保持原样
+ */
+function add(a, b) {
+  const v = a + b;
+  const big = Math.max(Math.abs(a), Math.abs(b));
+  const digits = 14 - Math.floor(Math.log10(big));
+  if (!(digits >= 0 && digits <= 100)) return v; // 太大（15 位以内没有小数）、太小、是 0
+  const near = Number(v.toFixed(digits));
+  return Math.abs(near - v) <= 2 * Number.EPSILON * big ? near + 0 : v; // + 0：不留 -0
+}
+
 function parse(tokens) {
   let pos = 0;
   const peek = () => tokens[pos]?.op;
@@ -53,7 +66,7 @@ function parse(tokens) {
       const op = take("+") ? 1 : take("-") ? -1 : 0;
       if (!op) return left;
       const right = term();
-      left = right.pct ? left + op * left * right.v : left + op * right.v;
+      left = add(left, op * (right.pct ? left * right.v : right.v));
     }
   }
   function term() {
@@ -119,8 +132,8 @@ export function evaluate(line) {
     const v = parse(tokens);
     if (Number.isNaN(v)) return { error: L("无法计算", "Can't calculate") };
     if (!Number.isFinite(v)) return { error: L("结果过大", "Result too large") };
-    // 留 12 位有效数字是为了去掉小数的误差（0.1 + 0.2）；整数本来就是准的，照原样给，不然 13 位以上的整数末尾会被抹成 0
-    return { value: Number.isSafeInteger(v) ? v : Number(v.toPrecision(12)) };
+    // 留 15 位有效数字是为了去掉小数的误差（1.1 * 3），浮点数最多准到这么多位；整数本来就是准的，照原样给，不然 16 位的整数末尾会被抹成 0
+    return { value: Number.isSafeInteger(v) ? v : Number(v.toPrecision(15)) };
   } catch (e) {
     if (e instanceof CalcError) return { error: e.message };
     return null;

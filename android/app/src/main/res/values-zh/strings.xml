@@ -49,6 +49,9 @@
     <string name="err_wrong_key">密钥错误</string>
     <string name="err_other">电脑端处理失败（%1$d）</string>
     <string name="err_file_unreadable">无法读取文件</string>
+    <string name="err_storage_full">手机存储空间不足</string>
+    <string name="err_file_unsaved">无法保存文件</string>
+    <string name="err_time_limit">传输超过系统时限，已停止</string>
     <string name="err_text_too_large">文本过大，无法复制到剪贴板</string>
     <string name="err_local_network">未开启「本地网络」权限，无法连接电脑。请在系统设置中开启</string>
     <string name="clip_empty">剪贴板为空</string>

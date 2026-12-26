@@ -1,6 +1,7 @@
 //! 插件：读 plugin.json、导入（文件夹或 zip）、删除、按功能匹配搜索和选中的文字。
 //! plugin.json 的格式说明只写在 docs/plugin-format.md。
 
+use crate::fsutil::rename;
 use crate::settings::FeatureRef;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -234,7 +235,7 @@ impl OverMatcher {
 /// 一条结果 = 某插件的某个功能（搜索结果、面板里的功能、我的面板里的图标都用它）
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hit {
-    /// 空字符串 = 本软件自带的功能（见 BUILTINS）
+    /// 插件 id；本机应用是 apps::PLUGIN，本机文件是 everything::FILE
     pub plugin_id: String,
     pub plugin_name: String,
     pub logo: Option<String>,
@@ -397,7 +398,6 @@ impl Manifest {
         false
     }
 
-    /// key 是不是 plugin.json 声明过的设置项：原名，或可以加多个的组里的项加 #n（n ≥ 2）。返回原名
     /// 保存插件设置前：只有多行文字（textarea）能换行；单行的值里有换行、NUL 就不收（插件拿它拼一行一项的东西时会多出一项，
     /// 如文件搜索写 Everything 的配置文件）
     pub fn check_single_lines(&self, values: &BTreeMap<String, String>) -> Result<(), String> {
@@ -411,6 +411,7 @@ impl Manifest {
         Ok(())
     }
 
+    /// key 是不是 plugin.json 声明过的设置项：原名，或可以加多个的组里的项加 #n（n ≥ 2）。返回原名
     pub fn declares<'a>(&self, key: &'a str) -> Option<&'a str> {
         match copy_of(key) {
             Some((base, _)) => self.repeatable(base).then_some(base),
@@ -429,13 +430,13 @@ pub fn copy_of(key: &str) -> Option<(&str, u32)> {
 
 /// radio、number 的选项、范围、默认值写得对不对
 fn check_setting(s: &SettingField) -> Result<(), String> {
-    let bad = |why: &str| Err(format!("设置项「{}」{why}", s.key));
+    let bad = |why: String| Err(crate::tr!("设置项「{}」{why}", "Setting \"{}\" {why}", s.key));
     match s.kind {
         FieldKind::Radio | FieldKind::Select | FieldKind::Order => {
             let values: Vec<&str> = s.options.iter().map(|o| o.value.as_str()).collect();
             // order 的值用逗号连起来，value 里不能有逗号
             if values.len() < 2 || values.iter().enumerate().any(|(i, v)| v.is_empty() || v.contains(',') || values[..i].contains(v)) {
-                return bad("要有至少两个选项，value 不能为空、不能重复、不能带逗号");
+                return bad(crate::tr!("要有至少两个选项，value 不能为空、不能重复、不能带逗号", "needs at least two options, and each value must be non-empty, unique and without commas"));
             }
             let default_ok = match (&s.kind, s.default.as_deref()) {
                 (_, None) => true,
@@ -443,22 +444,22 @@ fn check_setting(s: &SettingField) -> Result<(), String> {
                 (_, Some(d)) => d.split(',').all(|x| values.contains(&x)),
             };
             if !default_ok {
-                return bad("的 default 不在选项里");
+                return bad(crate::tr!("的 default 不在选项里", "has a default that isn't one of its options"));
             }
         }
         FieldKind::Number => {
             if let (Some(min), Some(max)) = (s.min, s.max)
                 && min > max
             {
-                return bad("的 min 比 max 大");
+                return bad(crate::tr!("的 min 比 max 大", "has a min greater than its max"));
             }
             if s.step.is_some_and(|x| x <= 0.0) {
-                return bad("的 step 要大于 0");
+                return bad(crate::tr!("的 step 要大于 0", "needs a step greater than 0"));
             }
             if let Some(d) = &s.default {
-                let Ok(n) = d.parse::<f64>() else { return bad("的 default 不是数字") };
+                let Ok(n) = d.parse::<f64>() else { return bad(crate::tr!("的 default 不是数字", "has a default that isn't a number")) };
                 if s.min.is_some_and(|m| n < m) || s.max.is_some_and(|m| n > m) {
-                    return bad("的 default 超出 min～max");
+                    return bad(crate::tr!("的 default 超出 min～max", "has a default outside min–max"));
                 }
             }
         }
@@ -582,8 +583,31 @@ pub fn import(
     result
 }
 
+/// 换新版本时旧的先改成这个名字挪开（install）
+const OLD_PREFIX: &str = ".old-";
+
+/// 上次换新版本换到一半断电：旧的已经挪开、新的还没就位，把旧的挪回来（不然这个插件就没了）。
+/// 新的已经就位的不动，由 clear_leftovers 清掉。启动时读插件之前、每次导入前调
+pub fn restore_interrupted(plugins_dir: &Path) {
+    for e in fs::read_dir(plugins_dir).into_iter().flatten().flatten() {
+        if !e.file_name().to_string_lossy().starts_with(OLD_PREFIX) {
+            continue;
+        }
+        // 文件夹名里没有插件 id，从 plugin.json 里取
+        let text = fs::read_to_string(e.path().join("plugin.json")).unwrap_or_default();
+        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let Some(id) = manifest["id"].as_str().filter(|id| valid_id(id)) else { continue };
+        let dest = plugins_dir.join(id);
+        if !dest.exists() {
+            let r = rename(&e.path(), &dest);
+            crate::log!(Warn, "插件 {id} 上次换新版本没换完，挪回旧版本：{r:?}");
+        }
+    }
+}
+
 /// 上次没走完（例如中途断电）留下的暂存、回收文件夹（以「.」开头，插件 id 不会以「.」开头）
 fn clear_leftovers(plugins_dir: &Path) {
+    restore_interrupted(plugins_dir);
     for e in fs::read_dir(plugins_dir).into_iter().flatten().flatten() {
         if e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir() {
             let _ = fs::remove_dir_all(e.path());
@@ -644,7 +668,7 @@ fn stage(src: &Path, staged: &Path, report: &mut dyn FnMut(Step)) -> Result<Mani
 
 /// 用 staged 换掉 dest：旧的先改名挪开，新的改名就位，成功后旧的进回收文件夹；新的没换上就把旧的挪回来
 fn install(staged: &Path, dest: &Path) -> std::io::Result<()> {
-    let old = dest.with_file_name(format!(".old-{}", std::process::id()));
+    let old = dest.with_file_name(format!("{OLD_PREFIX}{}", std::process::id()));
     let _ = fs::remove_dir_all(&old);
     let had_old = dest.exists();
     if had_old {
@@ -660,21 +684,6 @@ fn install(staged: &Path, dest: &Path) -> std::io::Result<()> {
         let _ = fs::remove_dir_all(&old);
     }
     Ok(())
-}
-
-/// Windows 上杀毒软件刚扫到新文件时，改名会短暂被拒（PermissionDenied），稍等重试几次（rustup 换目录也这样做）。
-/// helper.files 写文件、改名（files.rs）、手机互传收完文件改名（phone.rs）也用它
-pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match fs::rename(from, to) {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50 * tries));
-            }
-            r => return r,
-        }
-    }
 }
 
 /// 解压到 dest，用 zip 库自带的解压：路径不安全（带 ..、绝对路径、Windows 保留名）的包整个报错；
@@ -755,8 +764,8 @@ fn copy_dir(src: &Path, dest: &Path, on_file: &mut dyn FnMut()) -> std::io::Resu
     Ok(())
 }
 
-/// 删除插件文件夹和它的数据：data/<id>.json（helper.db）、data/<id>/（helper.files）。插件文件夹挪进回收文件夹，由调用方在后台 empty_trash
-pub fn remove(id: &str, plugins_dir: &Path, data_dir: &Path) -> Result<(), String> {
+/// 删除插件文件夹：挪进回收文件夹，由调用方在后台 empty_trash。它的数据另外删（remove_data）
+pub fn remove(id: &str, plugins_dir: &Path) -> Result<(), String> {
     if !valid_id(id) {
         return Err(crate::tr!("插件 id「{id}」无效", "Invalid plugin id \"{id}\""));
     }
@@ -764,15 +773,18 @@ pub fn remove(id: &str, plugins_dir: &Path, data_dir: &Path) -> Result<(), Strin
     if dir.exists() {
         to_trash(&dir).map_err(|e| crate::tr!("插件删除失败：{e}", "Couldn't remove the plugin: {e}"))?;
     }
-    let data = data_dir.join(format!("{id}.json"));
-    if data.exists() {
-        fs::remove_file(&data).map_err(|e| crate::tr!("插件数据删除失败：{e}", "Couldn't delete the plugin's data: {e}"))?;
-    }
-    let files = data_dir.join(id);
-    if files.is_dir() {
-        fs::remove_dir_all(&files).map_err(|e| crate::tr!("插件数据删除失败：{e}", "Couldn't delete the plugin's data: {e}"))?;
-    }
     Ok(())
+}
+
+/// 删除插件的数据：data/<id>.json（helper.db）、data/<id>/（helper.files）。一样删不掉也照删另一样，再报错
+pub fn remove_data(id: &str, data_dir: &Path) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(crate::tr!("插件 id「{id}」无效", "Invalid plugin id \"{id}\""));
+    }
+    let (data, files) = (data_dir.join(format!("{id}.json")), data_dir.join(id));
+    let data = if data.exists() { fs::remove_file(&data) } else { Ok(()) };
+    let files = if files.is_dir() { fs::remove_dir_all(&files) } else { Ok(()) };
+    data.and(files).map_err(|e| crate::tr!("插件数据删除失败：{e}", "Couldn't delete the plugin's data: {e}"))
 }
 
 impl Plugin {
@@ -1713,6 +1725,31 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// 换新版本换到一半断电：旧版本已改名 .old-*、新版本还没就位
+    fn interrupted(plugins_dir: &Path, name: &str, version: &str) {
+        fs::create_dir_all(plugins_dir.join(name)).unwrap();
+        fs::write(plugins_dir.join(name).join("plugin.json"), DEMO).unwrap();
+        fs::write(plugins_dir.join(name).join("index.html"), version).unwrap();
+    }
+
+    #[test]
+    fn old_version_left_by_an_interrupted_install_comes_back() {
+        let root = temp_root("old-back");
+        let plugins_dir = root.join("plugins");
+        interrupted(&plugins_dir, ".old-1", "old");
+        // 导入别的插件（这里是一次失败的导入）时先挪回来，不当残留删掉
+        assert!(imp(&root.join("missing"), &plugins_dir).is_err());
+        assert_eq!(fs::read_to_string(plugins_dir.join("demo/index.html")).unwrap(), "old");
+        assert!(!plugins_dir.join(".old-1").exists());
+        // 反例：新版本已经就位，.old-* 是多余的，照常清掉、不盖回去
+        interrupted(&plugins_dir, "demo", "new");
+        interrupted(&plugins_dir, ".old-2", "old");
+        assert!(imp(&root.join("missing"), &plugins_dir).is_err());
+        assert_eq!(fs::read_to_string(plugins_dir.join("demo/index.html")).unwrap(), "new");
+        assert!(!plugins_dir.join(".old-2").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn importing_the_installed_folder_itself_keeps_it() {
         let root = temp_root("self-import");
@@ -1801,7 +1838,8 @@ mod tests {
             fs::create_dir_all(data_dir.join(id)).unwrap();
             fs::write(data_dir.join(id).join("a.md"), "x").unwrap();
         }
-        remove("demo", &plugins_dir, &data_dir).unwrap();
+        remove("demo", &plugins_dir).unwrap();
+        remove_data("demo", &data_dir).unwrap();
         assert!(!plugins_dir.join("demo").exists());
         empty_trash(&plugins_dir);
         let left: Vec<_> = fs::read_dir(&plugins_dir).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -1812,7 +1850,8 @@ mod tests {
         assert!(plugins_dir.join("keep").exists());
         assert!(data_dir.join("keep.json").exists());
         assert!(data_dir.join("keep").join("a.md").exists());
-        assert!(remove("../keep", &plugins_dir, &data_dir).is_err());
+        assert!(remove("../keep", &plugins_dir).is_err());
+        assert!(remove_data("../keep", &data_dir).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 

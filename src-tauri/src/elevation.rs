@@ -92,6 +92,8 @@ pub fn early_exit(identifier: &str, run_as_admin: bool) -> bool {
         }
         Instance::Same => {
             crate::log!(Info, "已有实例在运行，交给单实例插件唤出它");
+            // 单实例插件唤出那个实例后直接结束本进程，不会走到正常退出那里
+            crate::log::flush();
             false
         }
         Instance::None => {

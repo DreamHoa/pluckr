@@ -7,6 +7,8 @@
   import FeatureIcon, { pluginUrl } from "../FeatureIcon.svelte";
   import { enter, leave, listenPlugins, clampHeight, detachState } from "../bridge.js";
   import { moveMs, slotAt } from "../motion.js";
+  import { logError } from "../logger.js";
+  import Toast from "../Toast.svelte";
   import { gridEnd, step as searchStep } from "../searchLayout.js";
   import { L } from "../i18n.svelte.js";
 
@@ -55,6 +57,8 @@
   let openHit = $state(null);
   let enterText = "";
   let enterFiles = [];
+  // 带着选中的文字或文件打开的：收起时页面还没加载完，也要先把内容送到（bridge 的 leave）
+  let carrying = false;
   let backTo = null; // 关掉插件后回到哪个视图
   let openSeq = $state(0); // 每打开一次加一，同一个插件再次打开也重新加载
   let pluginHeight = $state(0);
@@ -154,7 +158,11 @@
   let closing = Promise.resolve();
   function closeAll() {
     closing = closing.then(async () => {
-      await Promise.all([view === "plugin" && leave(frame), auto && leave(autoFrame), hiddenRun && leave(hiddenFrame)]);
+      await Promise.all([
+        view === "plugin" && leave(frame, carrying),
+        auto && leave(autoFrame),
+        hiddenRun && leave(hiddenFrame, !!hiddenRun.text.trim() || hiddenRun.files.length > 0),
+      ]);
       reset();
     });
     return closing;
@@ -175,6 +183,7 @@
     results = [];
     resultsFor = null;
     enterQueued = false;
+    notice = null;
     selected = 0;
     openHit = null;
     hiddenRun = null;
@@ -227,7 +236,45 @@
     byMouse = -1;
   }
 
+  // 图标格、结果行的按钮（id 都是 tile- 开头），和别的按钮（返回、清空、全部、添加……）区分开
+  const isTile = (el) => !!el?.id?.startsWith("tile-");
+  // Tab 到一格就选中它：回车打开的、方向键接着走的都是焦点所在的这一格。鼠标按下带来的焦点不算，鼠标选中只看 hover
+  function focusTile(e, i) {
+    if (!e.currentTarget.matches(":focus-visible")) return;
+    selected = i;
+    byMouse = -1;
+  }
+  // 方向键换了选中项以后：滚到看得见；焦点本来在某一格上的跟过去（在搜索框里的不动，还要接着打字）
+  function reveal() {
+    byMouse = -1; // 键盘接管：鼠标移出不再取消
+    tick().then(() => {
+      const el = main.querySelector(".active");
+      el?.scrollIntoView({ block: "nearest" });
+      if (isTile(document.activeElement)) el?.focus({ preventScroll: true });
+    });
+  }
+
   const hide = () => invoke("panel_hide");
+
+  // 没做成的事在面板底部浮起一张卡片说一声（和设置窗口的是同一个 Toast）。它会盖住最下面一排，所以不一直留着：
+  // 点 ×，或者下一次按键、点击就收掉（onKeydown、svelte:window 的 onclickcapture：先收旧的，再轮到这次点击做的事）
+  let notice = $state(null);
+  let noticeHeight = $state(0);
+  function showFailure(e) {
+    const text = String(e?.message ?? e);
+    logError(`面板操作失败：${text}`);
+    if (view) notice = { ok: false, text };
+  }
+  /** 用户自己点的操作都走这里：没做成就说明原因，返回 undefined。等的时候面板藏起过就不说了（人已经走了） */
+  async function tryInvoke(cmd, args) {
+    const gen = generation;
+    try {
+      return await invoke(cmd, args);
+    } catch (e) {
+      if (gen === generation) showFailure(e);
+      else logError(`面板操作失败：${e?.message ?? e}`);
+    }
+  }
 
   function toHome() {
     view = "home";
@@ -271,6 +318,7 @@
       backTo = view === "plugin" ? null : view;
       enterText = t;
       enterFiles = f;
+      carrying = view === "text";
       pluginHeight = hit.height;
       openHit = hit;
       openSeq++;
@@ -281,38 +329,48 @@
   }
 
   // 打开的插件分离成独立窗口（Ctrl+D、标题栏的「分离」按钮），Rust 建好窗口后收起面板。
-  // 面板里这份先存好，窗口里重新加载时读到的才是最新的
+  // 面板里这份先存好，窗口里重新加载时读到的才是最新的。
+  // detaching：正在分离的那个页面，等它存的时候又按了一次 Ctrl+D 不再开一个窗口
+  let detaching = null;
   async function detach() {
-    if (view !== "plugin" || !openHit) return;
-    const f = frame;
+    if (view !== "plugin" || !openHit || detaching === frame) return;
+    const f = (detaching = frame);
+    try {
+      await detachFrame(f);
+    } finally {
+      if (detaching === f) detaching = null;
+    }
+  }
+  async function detachFrame(f) {
     const handoff = await detachState(f); // 插件要带到窗口里的（helper.onDetach）
     await leave(f);
     if (frame !== f) return; // 等的时候面板已经藏起、插件已经卸掉
     // 窗口和面板一样宽
     const width = Math.ceil(main.getBoundingClientRect().width);
     const enter = { code: openHit.code, text: enterText, type: openHit.kind, files: enterFiles, state: handoff };
-    invoke("open_plugin_window", { plugin: openHit.plugin_id, enter, width });
+    await tryInvoke("open_plugin_window", { plugin: openHit.plugin_id, enter, width });
   }
 
   // Esc 和 ← 都走这里：退一层，退到底就藏起面板
   async function back() {
     if (view === "plugin") {
       const f = frame;
-      await leave(f);
+      await leave(f, carrying);
       if (frame !== f) return; // 等的时候已经关了（又按了一次 Esc、面板藏起）
       openHit = null;
       if (backTo === "text") view = "text";
       else toHome();
     } else if (picking) {
       picking = false;
-      selected = -1;
+      toHome();
     } else if (browsing) {
       browsing = false;
       toHome();
     } else if (view === "home" && query) {
       query = "";
       results = [];
-      selected = -1;
+      enterQueued = false; // 等着结果的那次回车一起作废
+      toHome(); // 点「清空」的：按钮随即消失，焦点要放回搜索框
     } else {
       hide();
     }
@@ -359,15 +417,20 @@
   }
 
   async function pin(hit) {
-    pins = await invoke("pin_feature", { plugin: hit.plugin_id, code: hit.code });
+    const gen = generation;
+    const list = await tryInvoke("pin_feature", { plugin: hit.plugin_id, code: hit.code });
+    if (!list) return;
+    pins = list;
+    // 等的时候面板藏起过、或已经打开了插件：只更新图标，不回我的面板
+    if (gen !== generation || view !== "home") return;
     picking = false;
-    selected = -1;
-    input?.focus();
+    toHome();
   }
 
   async function unpin(hit) {
     menu = null;
-    pins = await invoke("unpin_feature", { plugin: hit.plugin_id, code: hit.code });
+    pins = (await tryInvoke("unpin_feature", { plugin: hit.plugin_id, code: hit.code })) ?? pins;
+    input?.focus(); // 刚才的焦点在菜单或移除了的图标上，都没了
   }
 
   // 从搜索框打开的（应用或功能）记一次，下次同一档里排前面（src-tauri/src/lib.rs 的 rank_search）。只在 open、runApp 里调
@@ -385,10 +448,10 @@
     menu = null;
     if (!appWays(hit).includes(how)) return;
     // 文件不计打开次数（按 Everything 的修改时间排）
-    if (hit.kind === "file") return void invoke("open_file_hit", { path: hit.code, how });
+    if (hit.kind === "file") return void tryInvoke("open_file_hit", { path: hit.code, how });
     // 打开文件所在的位置不算打开了这个应用
     if (how !== "locate") noteLaunch(hit);
-    invoke("open_app", { id: hit.code, how });
+    tryInvoke("open_app", { id: hit.code, name: hit.label, how });
   }
 
   // 右键菜单：我的面板的图标只有「移除」；搜索结果里的应用照 PowerToys Run 的那几项，商店应用没有文件位置就不给后两项
@@ -472,14 +535,17 @@
       dragged = true;
       setTimeout(() => (dragged = false));
       const order = get().map((p) => ({ plugin: p.plugin_id, code: p.code }));
-      if (group === "pins") invoke("reorder_pins", { order }).then((list) => (pins = list));
-      else invoke("reorder_text_features", { order });
+      if (group === "pins") tryInvoke("reorder_pins", { order }).then((list) => list && (pins = list));
+      else tryInvoke("reorder_text_features", { order });
     };
     window.addEventListener("pointermove", move);
     ends.forEach((type) => window.addEventListener(type, up));
   }
 
   function onKeydown(e) {
+    // 输入法正在选字：回车、方向键、Esc 都是给输入法的
+    if (e.isComposing) return;
+    if (!["Control", "Shift", "Alt", "Meta"].includes(e.key)) notice = null;
     if (e.key === "Escape") {
       e.preventDefault();
       if (menu) menu = null;
@@ -499,9 +565,11 @@
       }
       return;
     }
+    const plainEnter = e.key === "Enter" && !e.ctrlKey && !e.shiftKey && !e.altKey;
+    // 焦点在图标格以外的按钮上（清空、返回、全部、添加……）：回车按的是这个按钮，不打开选中的那一项
+    if (plainEnter && e.target.closest?.("button") && !isTile(e.target)) return;
     // 结果还是上一次输入的：Enter 记下、等新结果回来再打开第一个；以管理员身份运行这类快捷键、菜单键不作用在旧结果上
     if (view === "home" && !picking && query.trim() && resultsFor !== query) {
-      const plainEnter = e.key === "Enter" && !e.ctrlKey && !e.shiftKey && !e.altKey;
       if (plainEnter || (e.ctrlKey && e.shiftKey) || e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
         e.preventDefault();
         if (plainEnter) enterQueued = true;
@@ -537,8 +605,7 @@
       if (to !== null) {
         e.preventDefault();
         selected = to;
-        byMouse = -1;
-        tick().then(() => main.querySelector(".active")?.scrollIntoView({ block: "nearest" }));
+        reveal();
       }
       return;
     }
@@ -546,8 +613,7 @@
     if (view === "home" && browsing && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       selected = rowStep(selected, e.key === "ArrowDown" ? 1 : -1);
-      byMouse = -1;
-      tick().then(() => main.querySelector(".active")?.scrollIntoView({ block: "nearest" }));
+      reveal();
       return;
     }
     const [list, cols] = nav;
@@ -558,9 +624,7 @@
       e.preventDefault();
       if (selected < 0) selected = 0;
       else selected = Math.min(Math.max(selected + step, 0), list.length - 1);
-      byMouse = -1; // 键盘接管：鼠标移出不再取消
-      // 选中的那项在滚动区外时滚过去
-      tick().then(() => main.querySelector(".active")?.scrollIntoView({ block: "nearest" }));
+      reveal();
     } else if (e.key === "Enter" && list[selected]) {
       e.preventDefault();
       if (picking) pin(list[selected]);
@@ -592,8 +656,12 @@
   listenPlugins((source) => {
     let hit, inAuto;
     if (hiddenRun && hiddenFrame && source === hiddenFrame.contentWindow) {
-      // 看不见的页面：只认收尾，改高度、Esc、分离都不管
-      return { hit: hiddenRun.hit, local: { outPlugin: endHidden, setHeight: () => {}, escape: () => {}, detach: () => {} } };
+      // 看不见的页面：只认收尾，改高度、Esc、分离都不管；它自己没地方说，打不开、没复制成由面板说
+      return {
+        hit: hiddenRun.hit,
+        local: { outPlugin: endHidden, setHeight: () => {}, escape: () => {}, detach: () => {} },
+        failed: (method, e) => ["openUrl", "openPath", "copyText"].includes(method) && showFailure(e),
+      };
     }
     if (view === "plugin" && openHit && frame && source === frame.contentWindow) {
       [hit, inAuto] = [openHit, false];
@@ -622,7 +690,7 @@
 </script>
 
 <!-- 不要网页自带的右键菜单（刷新、另存为……）；我的面板的图标有自己的右键菜单 -->
-<svelte:window onkeydown={onKeydown} oncontextmenu={(e) => e.preventDefault()} onclick={() => (menu = null)} />
+<svelte:window onkeydown={onKeydown} oncontextmenu={(e) => e.preventDefault()} onclickcapture={() => (notice = null)} onclick={() => (menu = null)} />
 
 <!-- 图标网格：文字面板的功能、我的面板的图标 -->
 {#snippet grid(list, group)}
@@ -644,6 +712,7 @@
         ondragstart={(e) => e.preventDefault()}
         onclick={() => !dragged && open(hit)}
         onmousemove={() => !drag && hover(i)}
+        onfocus={(e) => focusTile(e, i)}
         onmouseleave={() => unhover(i)}
         oncontextmenu={(e) => {
           if (!withAdd) return;
@@ -676,6 +745,7 @@
         title={`${hit.plugin_name} - ${hit.label}`}
         onclick={() => open(hit)}
         onmousemove={() => hover(i)}
+        onfocus={(e) => focusTile(e, i)}
         onmouseleave={() => unhover(i)}
         oncontextmenu={(e) => {
           if (hit.kind !== "app") return;
@@ -706,6 +776,7 @@
             title={`${hit.plugin_name} - ${hit.label}`}
             onclick={() => open(hit)}
             onmousemove={() => hover(i)}
+            onfocus={(e) => focusTile(e, i)}
             onmouseleave={() => unhover(i)}
             oncontextmenu={(e) => {
               const items = allItems(hit);
@@ -728,7 +799,7 @@
   {#if menu}
     <div class="menu" bind:this={menuEl} bind:offsetHeight={menuHeight} style:left={`${menuX}px`} style:top={`${menu.y}px`}>
       {#each menu.items as item, i (item.id)}
-        <button id={item.id} class:active={i === menu.sel} onclick={item.run} onmousemove={() => (menu.sel = i)}>
+        <button id={item.id} class:active={i === menu.sel} onclick={item.run} onmousemove={() => (menu.sel = i)} onfocus={() => (menu.sel = i)}>
           <span>{item.label}</span>
           {#if item.keys}<span class="keys">{item.keys}</span>{/if}
         </button>
@@ -748,6 +819,7 @@
           class:active={i === selected}
           onclick={() => onpick(hit)}
           onmousemove={() => hover(i)}
+          onfocus={(e) => focusTile(e, i)}
           onmouseleave={() => unhover(i)}
           title={hit.kind === "file" ? hit.explain : null}
           oncontextmenu={(e) => {
@@ -773,7 +845,7 @@
 <main
   bind:this={main}
   style:width={view === "plugin" && openHit ? `${openHit.width}px` : null}
-  style:min-height={menu ? `${menu.y + menuHeight + 6}px` : null}
+  style:min-height={menu ? `${menu.y + menuHeight + 6}px` : notice ? `${noticeHeight + 70}px` : null}
 >
   {#if view === "text"}
     <!-- 自动运行时结果就是标题：结果里已经有原文，不再重复这一行；
@@ -866,7 +938,7 @@
         <span class="from">{openHit.plugin_name}</span>
       {/if}
       {#if openHit.has_settings}
-        <button id="plugin-settings" class="round gear" onclick={() => invoke("open_plugin_settings", { id: openHit.plugin_id })} title={L("设置", "Settings")}><Icon name="settings" size={15} /></button>
+        <button id="plugin-settings" class="round gear" onclick={() => tryInvoke("open_plugin_settings", { id: openHit.plugin_id })} title={L("设置", "Settings")}><Icon name="settings" size={15} /></button>
       {/if}
       <button id="plugin-detach" class="round detach" onclick={detach} title={L("在新窗口中打开（Ctrl+D）", "Open in new window (Ctrl+D)")}><Icon name="detach" size={16} /></button>
     </header>
@@ -879,6 +951,9 @@
         onload={() => enter(frame, { code: openHit.code, text: enterText, type: openHit.kind, files: enterFiles }, "panel")}
       ></iframe>
     {/key}
+  {/if}
+  {#if notice}
+    <div class="toasts" bind:offsetHeight={noticeHeight}><Toast bind:notice /></div>
   {/if}
 </main>
 
@@ -914,6 +989,7 @@
     background: transparent;
   }
   main {
+    position: relative; /* 底部浮起的提示（.toasts）按它定位 */
     display: flex;
     flex-direction: column;
     /* 我的面板、文字面板一样宽，一行 4 个刚好；打开插件时的宽由插件定（上面的 style:width） */
@@ -1165,6 +1241,36 @@
   .from ~ .detach,
   .gear + .detach {
     margin-left: 4px;
+  }
+  /* 提示卡片：面板窄，占满一行；路径很长时最多四行 */
+  .toasts {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+    align-items: stretch;
+  }
+  .toasts :global(.toast) {
+    gap: 8px;
+    padding: 9px 4px 9px 10px;
+    border-radius: var(--pk-radius);
+  }
+  .toasts :global(.mark) {
+    width: 16px;
+    height: 16px;
+  }
+  .toasts :global(.icon-btn) {
+    width: 22px;
+    height: 22px;
+    margin-left: -2px;
+  }
+  .toasts :global(.msg) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    overflow: hidden;
+    overflow-wrap: anywhere;
   }
   .empty {
     margin: 0;

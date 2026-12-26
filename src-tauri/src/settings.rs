@@ -1,16 +1,19 @@
 //! 本软件的设置（settings.json）和每个插件自己的小数据存储（data/<id>.json）。
-//! 写文件先写临时文件再改名，断电不会写坏一半；读到坏文件先改名留底再用默认值，不默默覆盖。
+//! 写文件先写临时文件、刷到硬盘再改名（fsutil.rs），断电不会写坏一半。读的时候三种情况分开：
+//! 没有这个文件，用默认值；内容坏了，改名留底再用默认值；读不了（被别的程序占着、没权限），报错，
+//! 这时文件里的东西多半是好的，谁都不许拿默认值写回去盖掉它。
 //!
 //! 密钥（插件设置里 password 类型的项）落盘时加密：Windows 的 DPAPI，只有当前 Windows 账号解得开，
 //! 存成 "dpapi:<base64>"；内存里一直是明文，别处不用知道。读到明文照常用，下次保存就变成密文（旧设置文件自动迁移）；
 //! 解不开（文件是从别的电脑、别的账号拷来的）当作没填，要用户重填。防的是设置文件被别人拿走，防不了本机同一账号下运行的程序。
 //! 别的系统上（开发机、单元测试）不加密。读写只走 load / save。
 
+use crate::fsutil;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -65,7 +68,7 @@ pub struct Settings {
     pub zoom: u16,
     /// 界面语言 "zh" / "en"；空或不认识 = 还没定，启动时按 Windows 的显示语言定下并写回（见 i18n.rs）
     pub language: String,
-    /// 从面板搜索框打开过几次（apps::count_key → 次数）：搜索结果同一档里多的在前（见 apps::merge）
+    /// 从面板搜索框打开过几次（键见 lib.rs 的 launch_key）：搜索结果同一档里多的在前（见 lib.rs 的 rank_search）
     pub launch_counts: BTreeMap<String, u32>,
     /// 滚动模式（scroll.rs）里鼠标移动一像素滚多少
     pub scroll_speed: ScrollSpeed,
@@ -245,6 +248,12 @@ impl Settings {
         self.prune_forced();
     }
 
+    /// 快捷键装不上时退回改之前的样子。只退快捷键这几项：装的这段时间里别处改的设置（打开次数、插件设置等）要留着
+    pub fn restore_shortcuts(&mut self, old: Settings) {
+        let Settings { panel_trigger, plugin_shortcuts, forced_shortcuts, .. } = old;
+        (self.panel_trigger, self.plugin_shortcuts, self.forced_shortcuts) = (panel_trigger, plugin_shortcuts, forced_shortcuts);
+    }
+
     /// 「强制接管」只留还在用的快捷键（换掉、删掉的一起清掉）
     pub fn prune_forced(&mut self) {
         let Settings { panel_trigger, plugin_shortcuts, forced_shortcuts, .. } = self;
@@ -253,39 +262,46 @@ impl Settings {
     }
 }
 
-/// 文件不存在 → 默认值；读不懂 → 改名成 <文件名>.bad 留底，再用默认值
-fn read_or_backup<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = fs::read_to_string(path) else {
-        return T::default();
+/// 文件不存在 → 默认值；读不懂（包括不是 UTF-8）→ 改名留底，再用默认值；读不了、或坏文件没能改名留底 → 报错，不能写回
+fn read_or_backup<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    let name = || path.file_name().unwrap_or_default().to_string_lossy();
+    let failed = |e: io::Error| crate::tr!("无法读取「{}」：{e}", "Couldn't read \"{}\": {e}", name());
+    let Some(bytes) = fsutil::read(path).map_err(failed)? else {
+        return Ok(T::default());
     };
-    match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(_) => {
-            let mut bad = path.as_os_str().to_owned();
-            bad.push(".bad");
-            let _ = fs::rename(path, PathBuf::from(bad));
-            T::default()
+    if let Ok(v) = serde_json::from_slice(&bytes) {
+        return Ok(v);
+    }
+    let bad = keep_bad(path).map_err(failed)?;
+    crate::log!(Warn, "「{}」的内容坏了，改名成「{}」留底", name(), bad.display());
+    Ok(T::default())
+}
+
+/// 坏文件改名成 <文件名>.<时间>.bad 留底，返回新名字；不盖掉以前留的
+fn keep_bad(path: &Path) -> io::Result<PathBuf> {
+    let time: String = crate::log::timestamp().chars().filter(char::is_ascii_digit).collect();
+    for n in 0..100 {
+        let mut bad = path.as_os_str().to_owned();
+        bad.push(if n == 0 { format!(".{time}.bad") } else { format!(".{time}-{n}.bad") });
+        let bad = PathBuf::from(bad);
+        if fsutil::rename_new(path, &bad, &fsutil::BRIEF)? {
+            return Ok(bad);
         }
     }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 pub(crate) fn write_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| crate::tr!("保存失败：{e}", "Couldn't save: {e}"))?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text).map_err(|e| crate::tr!("保存失败：{e}", "Couldn't save: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| crate::tr!("保存失败：{e}", "Couldn't save: {e}"))
+    fsutil::atomic_write(path, text.as_bytes()).map_err(|e| crate::tr!("保存失败：{e}", "Couldn't save: {e}"))
 }
 
-pub fn load(path: &Path) -> Settings {
-    let mut s: Settings = read_or_backup(path);
+/// 读设置。Err = 文件在但读不了：调用方这次按默认值运行，但不能再调 save（lib.rs 的 AppState::settings_readable）
+pub fn load(path: &Path) -> Result<Settings, String> {
+    let mut s: Settings = read_or_backup(path)?;
     s.migrate();
     s.open_secrets();
-    s
+    Ok(s)
 }
 
 /// 加密过的值在文件里的开头
@@ -406,7 +422,8 @@ pub struct Db {
 }
 
 /// 宿主接口在后台线程跑（lib.rs 的 host_call），面板和独立窗口里的同一插件可能同时存：
-/// 「读整份 → 改 → 写回」整段加锁，免得后写的盖掉先写的键。数据都很小，所有插件共用一把就够
+/// 「读整份 → 改 → 写回」整段加锁，免得后写的盖掉先写的键。只读也拿着：读到坏文件要改名留底，
+/// 不能挪走别处刚写好的。数据都很小，所有插件共用一把就够
 static DB_LOCK: Mutex<()> = Mutex::new(());
 
 impl Db {
@@ -415,24 +432,26 @@ impl Db {
         Db { path: data_dir.join(format!("{id}.json")) }
     }
 
-    fn read(&self) -> Map<String, Value> {
+    /// 读不了就报错：当成没有数据的话，存一个键就把别的键全盖掉了
+    fn read(&self) -> Result<Map<String, Value>, String> {
         read_or_backup(&self.path)
     }
 
-    pub fn get(&self, key: &str) -> Value {
-        self.read().remove(key).unwrap_or(Value::Null)
+    pub fn get(&self, key: &str) -> Result<Value, String> {
+        let _guard = DB_LOCK.lock().unwrap();
+        Ok(self.read()?.remove(key).unwrap_or(Value::Null))
     }
 
     pub fn set(&self, key: &str, value: Value) -> Result<(), String> {
         let _guard = DB_LOCK.lock().unwrap();
-        let mut map = self.read();
+        let mut map = self.read()?;
         map.insert(key.to_string(), value);
         write_atomic(&self.path, &map)
     }
 
     pub fn remove(&self, key: &str) -> Result<(), String> {
         let _guard = DB_LOCK.lock().unwrap();
-        let mut map = self.read();
+        let mut map = self.read()?;
         if map.remove(key).is_some() {
             write_atomic(&self.path, &map)?;
         }
@@ -444,6 +463,7 @@ impl Db {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("pluckr-{name}-{}", std::process::id()));
@@ -466,7 +486,7 @@ mod tests {
         save(&path, &s).unwrap();
         #[cfg(not(windows))]
         {
-            let loaded = load(&path);
+            let loaded = load(&path).unwrap();
             assert_eq!(loaded.plugin_settings["tr"]["apiKey"], "sk-123");
             assert!(loaded.secret_keys.is_empty(), "文件里是明文，读的时候不知道它是密钥");
         }
@@ -474,7 +494,7 @@ mod tests {
         let mut doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         doc["plugin_settings"]["tr"]["apiKey"] = "dpapi:bm90LWEtcmVhbC1ibG9i".into();
         fs::write(&path, doc.to_string()).unwrap();
-        let loaded = load(&path);
+        let loaded = load(&path).unwrap();
         assert_eq!(loaded.plugin_settings["tr"]["apiKey"], "", "解不开当作没填");
         // 干扰数据：同一个插件里不是密文的项原样读回
         assert_eq!(loaded.plugin_settings["tr"]["mode"], "enter");
@@ -499,7 +519,7 @@ mod tests {
     fn missing_file_gives_defaults_and_save_round_trips() {
         let root = temp_root("settings");
         let path = root.join("settings.json");
-        assert_eq!(load(&path), Settings::default());
+        assert_eq!(load(&path).unwrap(), Settings::default());
 
         let mut s = Settings {
             panel_trigger: "control+alt+KeyK".into(),
@@ -511,10 +531,10 @@ mod tests {
         };
         s.plugin_settings.entry("tr".into()).or_default().insert("apiKey".into(), "x".into());
         save(&path, &s).unwrap();
-        assert_eq!(load(&path), s);
+        assert_eq!(load(&path).unwrap(), s);
         // 设置窗口按这个写法传值（"system" / "light" / "dark"）
         assert!(fs::read_to_string(&path).unwrap().contains(r#""theme": "dark""#));
-        assert!(!root.join("settings.json.tmp").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "没留下临时文件");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -524,7 +544,7 @@ mod tests {
         let path = root.join("settings.json");
         // 早期版本的旧字段不认、也不报错；缺的字段用默认值
         fs::write(&path, r#"{"run_as_admin":false,"search_shortcut":"alt+Space","back_button_popup":false}"#).unwrap();
-        let s = load(&path);
+        let s = load(&path).unwrap();
         assert!(!s.run_as_admin);
         assert_eq!(s.panel_trigger, MOUSE_BACK);
         assert_eq!(s.panel_pins, Settings::default().panel_pins);
@@ -547,7 +567,7 @@ mod tests {
                 "auto_on":[{"plugin":"translate","code":"translate"}]}"#,
         )
         .unwrap();
-        let s = load(&path);
+        let s = load(&path).unwrap();
         // 干扰数据：本来就有插件 id 的不动
         assert_eq!(s.panel_pins[..2], [FeatureRef::new(SYSTEM, "settings"), FeatureRef::new("calc", "calc")]);
         assert_eq!(s.plugin_shortcuts[0].plugin, SYSTEM);
@@ -566,17 +586,17 @@ mod tests {
         let memo = FeatureRef::new("memo", "memo");
         // 没有记事本那时存的设置（用户还把「设置」移除了）：补上记事本和备忘录，移除过的「设置」不加回来
         fs::write(&path, r#"{"panel_pins":[{"plugin":"calc","code":"calc"}]}"#).unwrap();
-        let mut s = load(&path);
+        let mut s = load(&path).unwrap();
         assert_eq!(s.panel_pins, vec![FeatureRef::new("calc", "calc"), notepad.clone(), memo.clone()]);
         // 用户把记事本移除、存盘，再读：不再补
         s.panel_pins.retain(|f| f != &notepad);
         save(&path, &s).unwrap();
-        assert_eq!(load(&path).panel_pins, vec![FeatureRef::new("calc", "calc"), memo.clone()]);
+        assert_eq!(load(&path).unwrap().panel_pins, vec![FeatureRef::new("calc", "calc"), memo.clone()]);
         // 有记事本、还没有备忘录那时存的（pins_seeded = 2，用户移除过记事本）：只补备忘录
         fs::write(&path, r#"{"panel_pins":[{"plugin":"calc","code":"calc"}],"pins_seeded":2}"#).unwrap();
-        assert_eq!(load(&path).panel_pins, vec![FeatureRef::new("calc", "calc"), memo.clone()]);
+        assert_eq!(load(&path).unwrap().panel_pins, vec![FeatureRef::new("calc", "calc"), memo.clone()]);
         // 第一次运行（没有设置文件）：都在，各一个
-        let fresh = load(&root.join("none.json"));
+        let fresh = load(&root.join("none.json")).unwrap();
         assert_eq!(fresh.panel_pins, vec![FeatureRef::new(SYSTEM, "settings"), notepad, memo]);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -607,14 +627,84 @@ mod tests {
         assert_eq!(full, vec![f("c"), f("b"), f("a")]);
     }
 
+    /// 留底的坏文件（<文件名>.<时间>.bad）的内容，按内容排
+    fn backups(root: &Path) -> Vec<Vec<u8>> {
+        let mut names: Vec<PathBuf> = fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
+        names.retain(|p| p.extension().is_some_and(|x| x == "bad"));
+        let mut contents: Vec<Vec<u8>> = names.iter().map(|p| fs::read(p).unwrap()).collect();
+        contents.sort();
+        contents
+    }
+
+    /// 在但读不了的文件：指向自己的符号链接，读必失败，拿新文件改名盖上去却能成功（和被别的程序占着的后果一样）
+    #[cfg(unix)]
+    fn unreadable(path: &Path) {
+        std::os::unix::fs::symlink(path, path).unwrap();
+    }
+
     #[test]
     fn broken_file_is_kept_as_backup() {
         let root = temp_root("settings-bad");
         let path = root.join("settings.json");
-        fs::write(&path, "{ 写坏了").unwrap();
-        assert_eq!(load(&path), Settings::default());
-        assert_eq!(fs::read_to_string(root.join("settings.json.bad")).unwrap(), "{ 写坏了");
-        assert!(!path.exists());
+        // 第二份不是 UTF-8（GBK 的「你」）；后坏的不盖掉先留的
+        let gbk = [b'{', b'"', 0xc4, 0xe3, b'"', b':', b'1', b'}'];
+        for bad in ["{ 写坏了".as_bytes(), &gbk] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(load(&path).unwrap(), Settings::default());
+            assert!(!path.exists());
+        }
+        assert_eq!(backups(&root), ["{ 写坏了".as_bytes(), &gbk]);
+        // 插件数据一样：留底后才写新的
+        fs::write(root.join("a.json"), gbk).unwrap();
+        Db::new(&root, "a").set("k", json!(1)).unwrap();
+        assert_eq!(Db::new(&root, "a").get("k").unwrap(), json!(1));
+        assert_eq!(backups(&root).len(), 3);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_file_is_an_error_and_never_overwritten() {
+        let root = temp_root("settings-unreadable");
+        let path = root.join("a.json");
+        let db = Db::new(&root, "a");
+        let refused = || {
+            assert!(load(&path).is_err());
+            assert!(db.get("k").is_err(), "不能当成没有数据");
+            assert!(db.set("k", json!(1)).is_err());
+            assert!(db.remove("k").is_err());
+        };
+        unreadable(&path);
+        refused();
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink(), "原来的还在");
+        fs::remove_file(&path).unwrap();
+        // 路径是个文件夹：同样读不了
+        fs::create_dir(&path).unwrap();
+        refused();
+        assert!(path.is_dir());
+        fs::remove_dir(&path).unwrap();
+        assert!(backups(&root).is_empty(), "读不了的不算坏文件");
+        // 对照：文件不存在照常用默认值、能写
+        assert_eq!(load(&path).unwrap(), Settings::default());
+        db.set("k", json!(1)).unwrap();
+        assert_eq!(db.get("k").unwrap(), json!(1));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn short_lock_is_waited_out() {
+        let root = temp_root("settings-wait");
+        let path = root.join("a.json");
+        unreadable(&path);
+        let (dir, target) = (root.clone(), path.clone());
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            fs::write(dir.join("ok"), r#"{"k":7}"#).unwrap();
+            fs::rename(dir.join("ok"), target).unwrap();
+        });
+        assert_eq!(Db::new(&root, "a").get("k").unwrap(), json!(7), "一会儿就好的，等到了");
+        other.join().unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -656,6 +746,27 @@ mod tests {
     }
 
     #[test]
+    fn restoring_shortcuts_keeps_what_changed_elsewhere_meanwhile() {
+        let old = Settings { panel_trigger: "alt+Space".into(), forced_shortcuts: vec!["alt+Space".into()], ..Settings::default() };
+        let mut s = old.clone();
+        // 换快捷键：唤起键、插件快捷键、强制使用都动了
+        s.panel_trigger = "alt+KeyK".into();
+        s.plugin_shortcuts.push(PluginShortcut { shortcut: "alt+KeyJ".into(), plugin: "p".into(), code: "c".into() });
+        s.forced_shortcuts = vec!["alt+KeyK".into()];
+        // 同时别处改了打开次数、生成了手机互传的密钥、插件改了功能列表
+        s.launch_counts.insert("p/c".into(), 3);
+        s.plugin_settings.entry("phone-transfer".into()).or_default().insert("key".into(), "Abcd1234".into());
+        s.plugin_features.insert("p".into(), serde_json::json!([]));
+        s.restore_shortcuts(old);
+        assert_eq!(s.panel_trigger, "alt+Space");
+        assert!(s.plugin_shortcuts.is_empty());
+        assert_eq!(s.forced_shortcuts, ["alt+Space"]);
+        assert_eq!(s.launch_counts["p/c"], 3);
+        assert_eq!(s.plugin_settings["phone-transfer"]["key"], "Abcd1234");
+        assert!(s.plugin_features.contains_key("p"));
+    }
+
+    #[test]
     fn zoom_factor_only_accepts_listed_values() {
         let with = |zoom| Settings { zoom, ..Settings::default() }.zoom_factor();
         assert_eq!(with(150), 1.5);
@@ -681,16 +792,16 @@ mod tests {
         let root = temp_root("db");
         let a = Db::new(&root, "a");
         let b = Db::new(&root, "b");
-        assert_eq!(a.get("k"), Value::Null);
+        assert_eq!(a.get("k").unwrap(), Value::Null);
         a.set("k", json!({"n": 1})).unwrap();
         a.set("other", json!("x")).unwrap();
         // 干扰数据：另一个插件同名的键互不影响
         b.set("k", json!(2)).unwrap();
-        assert_eq!(a.get("k"), json!({"n": 1}));
-        assert_eq!(b.get("k"), json!(2));
+        assert_eq!(a.get("k").unwrap(), json!({"n": 1}));
+        assert_eq!(b.get("k").unwrap(), json!(2));
         a.remove("k").unwrap();
-        assert_eq!(a.get("k"), Value::Null);
-        assert_eq!(a.get("other"), json!("x"));
+        assert_eq!(a.get("k").unwrap(), Value::Null);
+        assert_eq!(a.get("other").unwrap(), json!("x"));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -710,7 +821,7 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        let map: Map<String, Value> = read_or_backup(&root.join("a.json"));
+        let map: Map<String, Value> = read_or_backup(&root.join("a.json")).unwrap();
         assert_eq!(map.len(), 80);
         fs::remove_dir_all(&root).unwrap();
     }

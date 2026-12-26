@@ -6,7 +6,7 @@
 // source = 用户选的汇率来源（换算页底部的下拉框；划词条也用它），last = { kind: 上次看的类别, inputs: { 类别: { unit, text } } }。
 
 import { CURRENCIES } from "./lib/currencies.js";
-import { label, mainResult, names, result, source } from "./lib/format.js";
+import { exact, label, mainResult, names, result, source } from "./lib/format.js";
 import { L } from "./lib/lang.js";
 import { parse, parseNumbers } from "./lib/parse.js";
 import { SOURCES, createRates, quote } from "./lib/rates.js";
@@ -123,8 +123,31 @@ let extra = null; // 带着打开的货币不在列出的里面：这次临时�
 let prefer; // 选的汇率来源
 let tables = {};
 let failed = false; // 有货币没取到汇率
+let loading = null; // 存下的只在第一次打开时读
 
+/** 独立窗口开着时从面板再打开，会再调一次：正在改的数值照旧，只有带着新的内容才换 */
 async function showPage(text, state) {
+  // 读失败就下次打开再读
+  loading ??= load(state).catch((e) => {
+    loading = null;
+    throw e;
+  });
+  await loading;
+  // 带着「100 美元」打开：到那一类，填好那一行。分离出来的窗口第一次打开时照分离前的来
+  const q = !state && text && parse(text, lang);
+  if (q) {
+    kind = q.kind;
+    inputs[kind] = { unit: q.unit, text: exact(q) };
+    active = q.unit;
+  }
+  if (!currencies.includes(inputs.currency.unit)) extra = inputs.currency.unit;
+  $("page").hidden = false;
+  renderKinds();
+  activate(active);
+  await updateRates();
+}
+
+async function load(state) {
   const [last, list, saved, chosen] = await Promise.all([helper.db.get("last"), helper.db.get("currencies"), rates.tables(), rateSource()]);
   prefer = chosen;
   if (last && KINDS[last.kind]) {
@@ -135,19 +158,7 @@ async function showPage(text, state) {
   if (list) currencies = list.filter((c) => CURRENCIES[c]);
   tables = saved;
   if (state) ({ kind, inputs } = state);
-  else {
-    // 带着「100 美元」打开：到那一类，填好那一行
-    const q = text && parse(text, lang);
-    if (q) {
-      kind = q.kind;
-      inputs[kind] = { unit: q.unit, text: result(q, q.unit, 1).copy };
-    }
-  }
-  if (!currencies.includes(inputs.currency.unit)) extra = inputs.currency.unit;
-  $("page").hidden = false;
-  renderKinds();
-  activate(inputs[kind].unit);
-  await updateRates();
+  active = inputs[kind].unit;
 }
 
 helper.onDetach(() => ({ kind, inputs }));
@@ -261,11 +272,16 @@ function recalc() {
   note.title = note.textContent;
 }
 
+let updates = 0; // 第几次更新
+
 async function updateRates() {
   if (kind !== "currency") return;
+  const my = ++updates;
   const from = inputs.currency.unit;
   const pairs = units().filter((u) => u !== from).map((u) => [from, u]);
-  tables = await rates.update(pairs, prefer);
+  const latest = await rates.update(pairs, prefer);
+  if (my !== updates) return; // 等的时候又换了来源、加了货币：以后一次的为准
+  tables = latest;
   failed = pairs.some(([a, b]) => !quote(tables, a, b, prefer));
   recalc();
 }

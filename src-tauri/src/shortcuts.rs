@@ -4,7 +4,7 @@
 
 use crate::keys;
 use crate::plugins::{self, Plugin};
-use crate::settings::{PluginShortcut, Settings};
+use crate::settings::{self, PluginShortcut, Settings};
 use crate::AppState;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -105,6 +105,24 @@ pub fn plan(settings: &Settings, plugins: &[Plugin]) -> (Vec<(Shortcut, Action, 
     (ok, errors)
 }
 
+/// 给人看的快捷键名：鼠标侧键在设置里存的是代号，换成设置页上的叫法；键盘快捷键原样
+pub fn label(shortcut: &str) -> String {
+    match shortcut {
+        settings::MOUSE_BACK => crate::tr!("鼠标后退键", "Mouse back button"),
+        settings::MOUSE_FORWARD => crate::tr!("鼠标前进键", "Mouse forward button"),
+        s => s.to_string(),
+    }
+}
+
+/// 钩子装不上：靠它的快捷键（鼠标侧键、勾了「强制接管」的）全都没设置上。
+/// 名字用设置里存的写法：改快捷键失败要退回时按名字找（lib.rs 的 apply_or_rollback）
+#[cfg_attr(not(windows), allow(dead_code))] // 钩子只在 Windows
+fn hook_failures(shortcuts: impl IntoIterator<Item = String>, installed: Result<(), String>) -> Vec<Failure> {
+    let Err(e) = installed else { return Vec::new() };
+    let reason = crate::tr!("无法监听此按键，可能被安全软件拦截：{e}", "Can't listen for this key. Security software may be blocking it: {e}");
+    shortcuts.into_iter().map(|shortcut| Failure { shortcut, reason: reason.clone(), occupied: false }).collect()
+}
+
 /// 按当前设置重新设置全部快捷键；返回没设置上的
 pub fn apply(app: &AppHandle) -> Vec<Failure> {
     let state = app.state::<AppState>();
@@ -114,19 +132,21 @@ pub fn apply(app: &AppHandle) -> Vec<Failure> {
     {
         crate::mouse_hook::set_ignore_fullscreen(settings.ignore_fullscreen);
         crate::mouse_hook::set_excluded(settings.excluded_apps.clone());
-        crate::mouse_hook::set_button(settings.mouse_trigger());
+        let installed = crate::mouse_hook::set_button(settings.mouse_trigger());
+        errors.extend(hook_failures([settings.panel_trigger.clone()], installed));
     }
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let mut actions = HashMap::new();
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut forced_table = Vec::new();
+    let (mut forced_table, mut forced_names) = (Vec::new(), Vec::new());
     for (sc, action, forced) in list {
         crate::log!(Info, "设置快捷键 {} → {action:?}（强制接管 {forced}）", sc.into_string());
         if forced {
             match hook_key(&sc) {
                 Some((mods, vk)) if cfg!(windows) => {
                     forced_table.push((mods, vk, sc.id()));
+                    forced_names.push(sc.into_string());
                     actions.insert(sc.id(), action);
                 }
                 _ => errors.push(Failure {
@@ -151,14 +171,15 @@ pub fn apply(app: &AppHandle) -> Vec<Failure> {
             }
         }
     }
+    // 强制接管的装不上钩子也留在动作表里：之后哪次装上了（见 keyboard_hook::set_forced）按下就能用
+    *state.shortcut_actions.lock().unwrap() = actions;
+    #[cfg(windows)]
+    errors.extend(hook_failures(forced_names, crate::keyboard_hook::set_forced(forced_table)));
+    #[cfg(not(windows))]
+    let _ = (forced_table, forced_names);
     for f in &errors {
         crate::log!(Warn, "快捷键没设置上：{} —— {}", f.shortcut, f.reason);
     }
-    *state.shortcut_actions.lock().unwrap() = actions;
-    #[cfg(windows)]
-    crate::keyboard_hook::set_forced(forced_table);
-    #[cfg(not(windows))]
-    let _ = forced_table;
     errors
 }
 
@@ -169,8 +190,9 @@ pub fn pause(app: &AppHandle) {
     app.state::<AppState>().shortcut_actions.lock().unwrap().clear();
     #[cfg(windows)]
     {
-        crate::keyboard_hook::set_forced(Vec::new());
-        crate::mouse_hook::set_button(None);
+        // 都是不要钩子，没有装不上的事
+        let _ = crate::keyboard_hook::set_forced(Vec::new());
+        let _ = crate::mouse_hook::set_button(None);
     }
 }
 
@@ -204,6 +226,27 @@ mod tests {
         // 计时绕回一圈
         assert!(hook_lost(u32::MAX - 1_000, 6_000));
         assert!(!hook_lost(u32::MAX - 1_000, 2_000));
+    }
+
+    #[test]
+    fn hook_failures_are_named_the_way_settings_store_them() {
+        assert!(hook_failures([settings::MOUSE_BACK.to_string()], Ok(())).is_empty());
+        let denied = || Err("拒绝访问（0x80070005）".to_string());
+        // 鼠标侧键：set_panel_trigger 拿设置里存的 mouse:back 来找
+        let f = hook_failures([settings::MOUSE_BACK.to_string()], denied());
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].shortcut, "mouse:back");
+        assert!(f[0].reason.contains("拒绝访问（0x80070005）"));
+        // 换「强制使用」也没用，不出那个按钮
+        assert!(!f[0].occupied);
+        // 强制接管的每个都报，名字是统一写法
+        let names = ["Ctrl+Alt+K", "Win+J"].map(|s| parse(s).unwrap().into_string());
+        let f = hook_failures(names, denied());
+        assert_eq!(f.iter().map(|f| f.shortcut.as_str()).collect::<Vec<_>>(), ["control+alt+KeyK", "super+KeyJ"]);
+        // 给人看时鼠标键不显示代号
+        assert!(!label(settings::MOUSE_BACK).contains("mouse:"));
+        assert_ne!(label(settings::MOUSE_BACK), label(settings::MOUSE_FORWARD));
+        assert_eq!(label("alt+Space"), "alt+Space");
     }
 
     #[test]

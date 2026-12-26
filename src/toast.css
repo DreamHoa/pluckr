@@ -1,0 +1,74 @@
+/* 提示卡片和它的关闭按钮：设置窗口、插件设置窗口（form.css 引入）和面板共用 */
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border: none;
+  background: none;
+  color: var(--pk-text-muted);
+  border-radius: 50%;
+}
+
+.icon-btn:hover {
+  background: var(--pk-bg-soft);
+}
+
+.icon-btn.danger:hover {
+  color: var(--pk-danger);
+}
+
+/* 右下角浮起的提示卡片（src/Toast.svelte、设置窗口的导入进度；面板的在底部、和面板一样宽，见 Panel.svelte）：外框 .toasts 盖在内容上面，不推动内容；
+   放它的那一层要是 position: relative */
+.toasts {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(360px, calc(100% - 32px));
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 6px 9px 12px;
+  border-radius: var(--pk-radius-lg);
+  background: var(--pk-bg);
+  color: var(--pk-text);
+  border: 1px solid var(--pk-line);
+  box-shadow: var(--pk-shadow-popup);
+  white-space: pre-wrap;
+  pointer-events: auto;
+}
+.toast .msg {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--pk-fs-small);
+  line-height: 1.4;
+}
+.toast .msg .desc {
+  display: block;
+}
+.toast .mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--pk-success);
+  color: #fff;
+  font-size: var(--pk-fs-caption);
+  font-weight: 700;
+}
+.toast.error .mark {
+  background: var(--pk-danger);
+}

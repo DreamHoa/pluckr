@@ -29,7 +29,11 @@ fun Context.saveToMediaStore(name: String, mime: String?, input: InputStream, on
         put(MediaStore.MediaColumns.RELATIVE_PATH, (if (image) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOWNLOADS) + "/Pluckr")
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val uri = contentResolver.insert(collection, values) ?: throw IOException("MediaStore insert failed")
+    val uri = try {
+        contentResolver.insert(collection, values)
+    } catch (e: RuntimeException) {
+        throw IOException(e.message, e)
+    } ?: throw IOException("MediaStore insert failed")
     try {
         contentResolver.openOutputStream(uri)!!.use { out ->
             val buf = ByteArray(64 * 1024)

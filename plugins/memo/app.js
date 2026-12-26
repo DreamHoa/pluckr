@@ -2,6 +2,7 @@
 // 一条一个 .md 文件，放在插件自己的文件夹（helper.files，数据文件夹下 data/memo/），文件名跟着第一行（标题）走。
 // 打开就进入上次那一条（光标、滚动位置也回去）；停止打字 0.3 秒自动保存（和翻译的「输入文字时」一样），离开、收起、分离前再存一次；
 // 平时不显示「已保存」，存失败才在上面显示红字（照 Apple 备忘录、Obsidian）。
+// 存不成就停在这一条，不换条、不新建，免得新写的丢掉。读写文件这一层在 lib/store.js，这里只管页面。
 // 一条从没写过字就离开不留文件；写过又删空的，离开时删掉（照 Apple 备忘录）。
 // 删除照 Google Keep：不确认，挪进「最近删除」（插件文件夹里的 .trash/，文件名前面加删除时间），
 // 底部弹「撤销」；左栏底部的「最近删除」里能恢复、立即删除、清空；超过 30 天的下次打开时清掉。
@@ -9,18 +10,15 @@
 // 「插入」菜单（照 Google 文档）：表格（旁边出格子选几行几列）、图片…（系统的「打开」）、分隔线。
 // 图片（照 Typora、Obsidian）：粘贴、拖进来、「插入 → 图片…」都存进插件文件夹的 assets/，正文里写 ![](assets/名字)；
 // 备忘录进最近删除时图片不动，永久删除（立即删除、清空、30 天到期）时清掉没有别的备忘录在用的；导出时图片复制到 .md 旁边的 assets/。
-// 数据（helper.db）：last = { name, cursor, scroll } 上次那一条和位置；sideHidden = 左栏收起了没有。
+// 数据（helper.db）：last = { name, cursor, scroll } 上次那一条和位置；unsaved = 没存成的内容（见 lib/store.js）；sideHidden = 左栏收起了没有。
 
 import { createEditor } from "./lib/editor.js";
 import { L } from "./lib/lang.js";
-import { ASSETS, IMAGE_EXTS, IMAGE_TYPES, fileNameFor, filterNotes, imageMarkdown, imagesIn, isImageName, pastedName, snippetOf, sortNotes, titleOf, uniqueName, whenOf } from "./lib/notes.js";
+import { ASSETS, IMAGE_EXTS, IMAGE_TYPES, fileNameFor, filterNotes, imagesIn, isImageName, pastedName, snippetOf, sortNotes, titleOf, whenOf } from "./lib/notes.js";
+import { KEEP_DAYS, createStore } from "./lib/store.js";
 
 const $ = (id) => document.getElementById(id);
 const [side, list, search, menu] = ["side", "list", "search", "menu"].map($);
-const TYPING_PAUSE = 300;
-const TRASH = ".trash";
-const KEEP_DAYS = 30;
-const DAY = 86_400_000;
 // 「撤销」提示条停留多久（Material 的 Snackbar 4～10 秒）
 const UNDO_MS = 8000;
 
@@ -74,7 +72,7 @@ STYLES.forEach((name, n) => {
 });
 
 const ed = createEditor($("editor"), {
-  onChange: edited,
+  onChange: () => store.edited(),
   // 光标挪到哪一行，工具栏的「正文 / 标题 n」跟着变（下拉里只有 1～3 级，手打的 4～6 级照样显示「标题 n」）
   onCursor: () => {
     const level = ed.headingLevel();
@@ -86,88 +84,65 @@ const ed = createEditor($("editor"), {
   resolveImage,
 });
 
-// notes：硬盘上的全部 [{ name, text, modified }]；cur：正在编辑的那条（name = null 是还没存过的新备忘录），saved = 上次写进硬盘的内容
-let notes = [];
-let cur = { name: null, saved: "" };
+const store = createStore({
+  files: helper.files,
+  db: helper.db,
+  ed,
+  onChange: render,
+  onError: (e) => showError(e && L(`保存失败：${e.message}`, `Couldn't save: ${e.message}`)),
+});
 let query = "";
-let timer;
-let saving = Promise.resolve();
 let loaded = null;
-// 最近删除：[{ path（.trash/时间-文件名）, name（原来的文件名）, text, modified, deletedAt }]；inTrash = 正在看最近删除；picked = 选中的那条
-let trash = [];
+// inTrash = 正在看最近删除；picked = 选中的那条
 let inTrash = false;
 let picked = null;
-// assets/ 里已有的图片名（起名时避开）；unreadable = 有备忘录太大没读到内容（这时不清图片，免得删掉它在用的）
-const assets = new Set();
-let unreadable = false;
+// 还没跑完的 onEnter、还没插进正文的图片：页面被关掉前等它们
+let entering = Promise.resolve();
+let inserting = Promise.resolve();
 
-helper.onEnter(async ({ code, text, state }) => {
-  loaded ??= load();
-  await loaded;
-  if (state?.keep) {
-    // 分离成独立窗口：接着面板里那一条，位置也一样（不再按 capture 新建一次）
-    const n = notes.find((x) => x.name === state.name);
-    if (n) show(n, state.cursor, state.scroll);
-  } else if (code === "capture" && text.trim()) {
-    await capture(text);
-  }
-  ed.focus();
+// 「记到备忘录」先把文字写进硬盘，再载入列表：点完马上收起面板也不丢
+helper.onEnter(({ code, text, state }) => {
+  const captured = code === "capture" && text.trim() && !state?.keep ? store.capture(text) : null;
+  entering = entering.then(() => enter(state, captured)).catch((e) => showError(e.message));
+  return entering;
 });
 
+async function enter(state, captured) {
+  loaded ??= load();
+  try {
+    await loaded;
+  } catch (e) {
+    loaded = null; // 下次打开再读一遍
+    throw e;
+  }
+  if (state?.keep) {
+    // 分离成独立窗口：接着面板里那一条，位置也一样（不再按 capture 新建一次）
+    const n = store.notes.find((x) => x.name === state.name);
+    if (n && !store.dirty()) store.show(n, state.cursor, state.scroll);
+  } else if (captured) {
+    const note = await captured;
+    await setTrashView(false);
+    clearSearch();
+    await store.openCaptured(note);
+  }
+  ed.focus();
+}
+
 async function load() {
-  const [files, trashed, images, last, sideHidden, settings] = await Promise.all([
-    helper.files.list({ withText: true }),
-    helper.files.list({ dir: TRASH, withText: true }),
-    helper.files.list({ dir: ASSETS }),
-    helper.db.get("last"),
-    helper.db.get("sideHidden"),
-    helper.getSettings(),
-  ]);
-  // 插件设置里的「字号」（默认值写在 plugin.json）：整个编辑区，标题、代码按比例跟着变（见 editor/index.js 的样子）
-  const px = Number(settings.fontSize);
-  if (px > 0) document.documentElement.style.setProperty("--memo-fs", `${px}px`);
-  const md = files.filter((f) => f.name.toLowerCase().endsWith(".md"));
-  notes = md.filter((f) => f.text != null).map(({ name, text, modified }) => ({ name, text, modified }));
-  unreadable = md.some((f) => f.text == null) || trashed.some((f) => f.text == null);
-  for (const f of images) assets.add(f.name);
-  // 最近删除：文件名是「删除时间-原来的文件名」；超过 30 天的直接删掉（连同没有别的备忘录在用的图片）
-  const expired = [];
-  for (const f of trashed) {
-    const m = /^(\d+)-(.+)$/.exec(f.name);
-    if (!m || f.text == null) continue;
-    const entry = { path: `${TRASH}/${f.name}`, name: m[2], text: f.text, modified: f.modified, deletedAt: Number(m[1]) };
-    if (Date.now() - entry.deletedAt > KEEP_DAYS * DAY) expired.push(entry);
-    else trash.push(entry);
-  }
-  if (expired.length) {
-    Promise.allSettled(expired.map((e) => helper.files.remove(e.path))).then(() => cleanImages(expired.map((e) => e.text)));
-  }
-  setSideHidden(!!sideHidden, false);
-  const open = notes.find((n) => n.name === last?.name) ?? sortNotes(notes)[0];
-  if (open) show(open, open.name === last?.name ? last.cursor : undefined, open.name === last?.name ? last.scroll : 0);
-  else render();
+  const looks = Promise.all([helper.db.get("sideHidden").catch(() => false), helper.getSettings()]).then(([sideHidden, settings]) => {
+    // 插件设置里的「字号」（默认值写在 plugin.json）：整个编辑区，标题、代码按比例跟着变（见 editor/index.js 的样子）
+    const px = Number(settings.fontSize);
+    if (px > 0) document.documentElement.style.setProperty("--memo-fs", `${px}px`);
+    setSideHidden(!!sideHidden, false);
+  });
+  await Promise.all([looks, store.load()]);
 }
 
-// ───────── 打开、新建、记录 ─────────
-
-// 显示一条（不先存旧的，调用方负责先 leave）
-function show(note, cursor, scroll = 0) {
-  cur = { name: note.name, saved: note.text };
-  ed.load(note.text, cursor ?? note.text.length, scroll);
-  render();
-  helper.db.set("last", { name: note.name, cursor: cursor ?? note.text.length, scroll }).catch(() => {});
-}
-
-function showBlank(text = "") {
-  cur = { name: null, saved: "" };
-  ed.load(text, text.length);
-  render();
-}
+// ───────── 打开、新建 ─────────
 
 async function open(note) {
-  if (note.name === cur.name) return ed.focus();
-  await leave();
-  show(note);
+  if (note.name === store.cur.name) return ed.focus();
+  if (await store.leave()) store.show(note);
   ed.focus();
 }
 
@@ -177,81 +152,25 @@ async function newNote() {
     if (query) clearSearch();
     return ed.focus();
   }
-  await leave();
-  clearSearch();
-  showBlank();
+  if (await store.leave()) {
+    clearSearch();
+    store.showBlank();
+  }
   ed.focus();
 }
 
-async function capture(text) {
-  await leave();
-  clearSearch();
-  showBlank(text.replace(/\r\n?/g, "\n"));
-  await flush();
-}
-
-// ───────── 保存 ─────────
-
-function edited() {
-  clearTimeout(timer);
-  timer = setTimeout(flush, TYPING_PAUSE);
-}
-
-// 把编辑器里的内容写进硬盘：标题变了文件跟着改名；空的不写（离开时再处理）。一次只写一个，后来的排在后面
-function flush() {
-  clearTimeout(timer);
-  saving = saving.then(write, write);
-  return saving;
-}
-
-async function write() {
-  const text = ed.text();
-  if ((cur.name && text === cur.saved) || !text.trim()) return;
-  const mine = cur.name;
-  const others = notes.filter((n) => n.name !== mine).map((n) => n.name);
-  const want = fileNameFor(titleOf(text), others);
-  try {
-    let name = mine ?? want;
-    if (mine && want !== mine) {
-      // 改名失败（例如别的程序刚建了同名文件）就留在原来的名字里写
-      await helper.files.rename(mine, want).then(
-        () => (name = want),
-        () => {},
-      );
-    }
-    await helper.files.write(name, text);
-    // 写的这段时间里用户可能已经换到别的条：只更新列表，不动 cur
-    const note = notes.find((n) => n.name === mine && mine) ?? { name };
-    Object.assign(note, { name, text, modified: Date.now() });
-    if (!notes.includes(note)) notes.push(note);
-    if (cur.name === mine) {
-      cur = { name, saved: text };
-      helper.db.set("last", { name, cursor: ed.cursor(), scroll: ed.scrollTop() }).catch(() => {});
-    }
-    showError(null);
-  } catch (e) {
-    showError(L(`保存失败：${e.message}`, `Couldn't save: ${e.message}`));
-  }
-  render();
-}
-
-// 离开这一条（换一条、新建、收起面板、分离、关窗口）前：存好；写过又删空的删掉（空的没什么可找回的）；记下光标位置
-async function leave() {
-  await flush();
-  if (cur.name && !ed.text().trim()) {
-    const name = cur.name;
-    await helper.files.remove(name).catch(() => {});
-    notes = notes.filter((n) => n.name !== name);
-    cur = { name: null, saved: "" };
-  }
-  if (cur.name) await helper.db.set("last", { name: cur.name, cursor: ed.cursor(), scroll: ed.scrollTop() }).catch(() => {});
-}
-
-helper.onPluginOut(leave);
-// 分离成窗口：先存好，把这一条和位置带过去
+// 收起面板、分离、关窗口：先存编辑器里的，再等没做完的（刚打开就收起时，载入可能还没完）
+helper.onPluginOut(async () => {
+  await store.close();
+  await Promise.all([entering, inserting]);
+  await store.close();
+});
+// 回到窗口：别的程序（同步软件、别的编辑器）可能改过文件夹里的文件（照 Obsidian，在外面改了这边跟着变）
+addEventListener("focus", () => loaded?.then(() => store.refresh(), () => {}));
+// 分离成窗口：先存好，把这一条和位置带过去。宿主只等半秒，存得慢就先回话（没存成的由 lib/store.js 留着，窗口里接着存）
 helper.onDetach(async () => {
-  await flush();
-  return { keep: true, name: cur.name, cursor: ed.cursor(), scroll: ed.scrollTop() };
+  await Promise.race([entering.then(store.flush), new Promise((ok) => setTimeout(ok, 300))]);
+  return { keep: true, name: store.cur.name, cursor: ed.cursor(), scroll: ed.scrollTop() };
 });
 
 function showError(text) {
@@ -264,13 +183,14 @@ function showError(text) {
 
 // 列表里显示的：搜索过滤后的，新的在前；正在写的新备忘录（还没存）排在最上面（照 Apple 备忘录）
 function shown() {
-  const rows = filterNotes(sortNotes(notes), query);
-  return cur.name === null && !query ? [null, ...rows] : rows;
+  const rows = filterNotes(sortNotes(store.notes), query);
+  return store.cur.name === null && !query ? [null, ...rows] : rows;
 }
 
 function render() {
   renderTrashEntry();
   if (inTrash) return renderTrash();
+  const { cur } = store;
   const rows = shown();
   list.replaceChildren(
     ...rows.map((n, i) => {
@@ -313,6 +233,7 @@ function clearSearch() {
 list.addEventListener("keydown", (e) => {
   if (inTrash) return trashKeys(e);
   const rows = shown();
+  const { cur } = store;
   const at = rows.findIndex((n) => (n ? n.name === cur.name : cur.name === null));
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
@@ -378,19 +299,19 @@ menu.onclick = async (e) => {
   if (!act || !menuFor || e.target.disabled) return;
   closeMenu();
   let { note } = menuFor;
-  // 对正在写的那条先存好，拿到最新的内容和文件名
-  if (!note || note.name === cur.name) {
-    await flush();
-    note = notes.find((n) => n.name === cur.name) ?? null;
+  // 对正在写的那条先存好，拿到最新的内容和文件名；存不成也照样能导出编辑器里的
+  const isCur = !note || note.name === store.cur.name;
+  if (isCur) {
+    await store.flush();
+    note = curNote();
   }
-  if (act === "export") exportNote(note);
+  if (act === "export") exportNote(note, isCur ? ed.text() : note.text);
   else if (act === "reveal") helper.files.reveal(note?.name ?? "").catch((err) => showError(err.message));
   else deleteNote(note);
 };
 
 // 导出：交给系统的「另存为」；用到的图片复制到 .md 旁边的 assets/（相对路径照样对得上，照 Joplin 导出的 _resources、Bear 的 TextBundle）
-async function exportNote(note) {
-  const text = note ? note.text : ed.text();
+async function exportNote(note, text) {
   try {
     const path = await helper.saveFile({
       name: note?.name ?? fileNameFor(titleOf(text), []),
@@ -426,14 +347,21 @@ const unsupported = () => showError(L(`不支持的图片格式（仅支持 ${IM
 async function saveImageFile(file) {
   const ext = IMAGE_TYPES[file.type];
   if (!ext) return null;
-  const name = uniqueName(file.name && isImageName(file.name) && file.name !== "image.png" ? file.name : pastedName(ext), assets);
-  assets.add(name);
+  const name = await store.imageName(file.name && isImageName(file.name) && file.name !== "image.png" ? file.name : pastedName(ext));
   await helper.files.writeBytes(`${ASSETS}/${name}`, await file.arrayBuffer());
   return name;
 }
 
-// 粘贴、拖进来的文件：图片存好插进 pos（不写就是光标处），别的类型提示不支持
-async function insertImageFiles(files, pos) {
+// 页面被关掉前要等图片插完
+function whileInserting(work) {
+  inserting = Promise.allSettled([inserting, work]);
+  return work;
+}
+
+// 粘贴、拖进来的文件：图片存好插进 pos（不写就是光标处），别的类型提示不支持。存的时候换到别的条了，仍插进原来那条
+const insertImageFiles = (files, pos) => whileInserting(saveAndInsert(files, pos));
+async function saveAndInsert(files, pos) {
+  const doc = store.cur;
   const names = [];
   let skipped = false;
   for (const f of files) {
@@ -448,34 +376,37 @@ async function insertImageFiles(files, pos) {
   }
   if (skipped) unsupported();
   else showError(null);
-  if (names.length) ed.insertText(names.map(imageMarkdown).join("\n"), pos);
+  if (names.length) await store.insertImages(doc, names, pos);
 }
 
 // 「插入 → 图片…」：系统的「打开」，可以多选；文件由宿主直接复制进来，不经过网页
 async function pickImages() {
+  const doc = store.cur;
   let picked;
   try {
     picked = await helper.openFile({ filters: [{ name: L("图片", "Images"), extensions: IMAGE_EXTS }], multiple: true });
   } catch (e) {
     return showError(e.message);
   }
+  await whileInserting(copyAndInsert(doc, picked));
+}
+
+async function copyAndInsert(doc, picked) {
   const names = [];
   for (const f of picked) {
     if (!isImageName(f.name)) {
       unsupported();
       continue;
     }
-    const name = uniqueName(f.name, assets);
-    assets.add(name);
     try {
+      const name = await store.imageName(f.name);
       await helper.files.copyIn(f.path, `${ASSETS}/${name}`);
       names.push(name);
     } catch (e) {
-      assets.delete(name);
       showError(L(`图片保存失败：${e.message}`, `Couldn't save image: ${e.message}`));
     }
   }
-  if (names.length) ed.insertText(names.map(imageMarkdown).join("\n"));
+  if (names.length) await store.insertImages(doc, names);
   else ed.focus();
 }
 
@@ -612,34 +543,32 @@ $("table-grid").onkeydown = (e) => {
 };
 for (const b of document.querySelectorAll("#insert, #insert-menu button, #table-cells")) b.addEventListener("mousedown", (e) => e.preventDefault());
 
-// 删除（照 Google Keep）：不确认，挪进最近删除，底部弹「撤销」。删的是正在写的那条：先存好，最新的内容一起进最近删除
+const curNote = () => store.notes.find((n) => n.name === store.cur.name) ?? null;
+
+// 删除（照 Google Keep）：不确认，挪进最近删除，底部弹「撤销」。删的是正在写的那条：先存好，最新的内容一起进最近删除；存不成就不删
 async function deleteNote(note) {
-  const isCur = !note || note.name === cur.name;
+  const isCur = !note || note.name === store.cur.name;
   if (isCur) {
-    await flush();
-    note = notes.find((n) => n.name === cur.name) ?? null;
+    if (!(await store.flush())) return;
+    note = curNote();
   }
   const rows = shown();
   const at = rows.indexOf(note);
   let entry = null;
   if (note) {
-    const deletedAt = Date.now();
-    entry = { path: `${TRASH}/${deletedAt}-${note.name}`, name: note.name, text: note.text, modified: note.modified, deletedAt };
     try {
-      await helper.files.rename(note.name, entry.path);
+      entry = await store.toTrash(note);
     } catch (e) {
       showError(L(`删除失败：${e.message}`, `Couldn't delete: ${e.message}`));
       return;
     }
-    notes = notes.filter((n) => n !== note);
-    trash.unshift(entry);
   }
   if (isCur) {
     // 删完选中下面一条（最后一条就选上面的），一条都没有了就是空白的新备忘录；还没存过的空白新备忘录直接丢掉
     const left = rows.filter((n) => n && n !== note);
     const next = left[Math.min(Math.max(at, 0), left.length - 1)];
-    if (next) show(next);
-    else showBlank();
+    if (next) store.show(next);
+    else store.showBlank();
   } else render();
   if (entry) showUndo(entry);
   ed.focus();
@@ -665,21 +594,18 @@ function hideUndo() {
 
 // ───────── 最近删除 ─────────
 
-// 恢复：挪回原来的名字（被占了就按标题另起一个），打开它
+// 恢复：挪回备忘录里，打开它（正在写的存不成就只恢复，不打开）
 async function restore(entry) {
-  const name = notes.some((n) => n.name.toLowerCase() === entry.name.toLowerCase()) ? fileNameFor(titleOf(entry.text), notes.map((n) => n.name)) : entry.name;
+  let note;
   try {
-    await helper.files.rename(entry.path, name);
+    note = await store.restore(entry);
   } catch (e) {
     showError(L(`恢复失败：${e.message}`, `Couldn't restore: ${e.message}`));
     return;
   }
-  trash = trash.filter((t) => t !== entry);
-  const note = { name, text: entry.text, modified: entry.modified };
-  notes.push(note);
   if (inTrash) setTrashView(false);
-  await leave();
-  show(note);
+  if (await store.leave()) store.show(note);
+  else render();
   ed.focus();
 }
 
@@ -693,62 +619,37 @@ async function purge(entry, anchor) {
     danger: true,
   });
   if (!ok) return;
-  try {
-    await helper.files.remove(entry.path);
-  } catch (e) {
-    showError(L(`删除失败：${e.message}`, `Couldn't delete: ${e.message}`));
-    return;
-  }
-  const rows = sortedTrash();
-  const at = rows.indexOf(entry);
-  trash = trash.filter((t) => t !== entry);
+  const at = sortedTrash().indexOf(entry);
+  const e = await store.purge([entry]);
+  if (e) return showError(L(`删除失败：${e.message}`, `Couldn't delete: ${e.message}`));
   const left = sortedTrash();
   picked = left[Math.min(at, left.length - 1)] ?? null;
   render();
-  await cleanImages([entry.text]);
 }
 
 // 清空：最近删除里的全部永久删掉，先在按钮旁确认（照 Google Keep 的 Empty Trash）；删不掉的留在里面并报错
 async function purgeAll() {
   const ok = await helper.confirm($("trash-empty"), {
     title: L("清空最近删除？", "Empty Recently deleted?"),
-    description: L(`将永久删除这 ${trash.length} 条备忘录，此操作无法撤销。`, `${trash.length} notes will be deleted permanently. This can't be undone.`),
+    description: L(`将永久删除这 ${store.trash.length} 条备忘录，此操作无法撤销。`, `${store.trash.length} notes will be deleted permanently. This can't be undone.`),
     okText: L("清空", "Empty"),
     danger: true,
   });
   if (!ok) return;
-  const all = [...trash];
-  const results = await Promise.allSettled(all.map((t) => helper.files.remove(t.path)));
-  trash = all.filter((_, i) => results[i].status === "rejected");
-  await cleanImages(all.filter((_, i) => results[i].status === "fulfilled").map((t) => t.text));
-  const failed = results.find((r) => r.status === "rejected");
-  if (failed) showError(L(`删除失败：${failed.reason?.message}`, `Couldn't delete: ${failed.reason?.message}`));
+  const e = await store.purge([...store.trash]);
+  if (e) showError(L(`删除失败：${e.message}`, `Couldn't delete: ${e.message}`));
   picked = sortedTrash()[0] ?? null;
   render();
   list.focus();
 }
 
-// 永久删掉的备忘录（texts 是它们的内容）用到的图片：没有别的备忘录（含最近删除里的、正在写的）在用就删掉
-async function cleanImages(texts) {
-  if (unreadable) return;
-  const used = new Set([ed.text(), ...notes.map((n) => n.text), ...trash.map((t) => t.text)].flatMap((t) => [...imagesIn(t)]));
-  const gone = [...new Set(texts.flatMap((t) => [...imagesIn(t)]))].filter((p) => !used.has(p));
-  await Promise.allSettled(
-    gone.map((p) =>
-      helper.files.remove(p).then(() => {
-        for (const a of assets) if (`${ASSETS}/${a}` === p) assets.delete(a);
-      }),
-    ),
-  );
-}
+const sortedTrash = () => [...store.trash].sort((a, b) => b.deletedAt - a.deletedAt);
 
-const sortedTrash = () => [...trash].sort((a, b) => b.deletedAt - a.deletedAt);
-
-// 进出最近删除：进去前把正在写的存好；左栏顶部换成「← 最近删除」，右边换成只读的内容和「恢复」「立即删除」
+// 进出最近删除：进去前把正在写的存好（存不成就不进去）；左栏顶部换成「← 最近删除」，右边换成只读的内容和「恢复」「立即删除」
 async function setTrashView(on) {
   if (on === inTrash) return;
   if (on) {
-    await leave();
+    if (!(await store.leave())) return;
     hideUndo();
     picked = sortedTrash()[0] ?? null;
   }
@@ -762,7 +663,13 @@ async function setTrashView(on) {
 
 function renderTrashEntry() {
   $("trash-entry").classList.toggle("on", inTrash);
-  $("trash-count").textContent = trash.length || "";
+  $("trash-count").textContent = store.trash.length || "";
+  const n = store.unreadable;
+  $("unreadable").hidden = !n || inTrash;
+  $("unreadable").textContent = L(
+    `有 ${n} 个文件过大或无法读取，未显示`,
+    n === 1 ? "1 file is too large or can't be read, so it isn't shown" : `${n} files are too large or can't be read, so they aren't shown`,
+  );
 }
 
 function renderTrash() {
@@ -846,7 +753,7 @@ $("more").onclick = (e) => {
   if (!menu.hidden) return closeMenu();
   const r = $("more").getBoundingClientRect();
   // e.detail = 0：按回车、空格点的（键盘）
-  openMenu(cur.name ? notes.find((n) => n.name === cur.name) : null, $("more"), r.right - menu.offsetWidth, r.bottom + 4, e.detail === 0);
+  openMenu(curNote(), $("more"), r.right - menu.offsetWidth, r.bottom + 4, e.detail === 0);
   // 菜单要先显示出来才量得到宽度，再靠右对齐到按钮
   menu.style.left = `${Math.max(4, r.right - menu.offsetWidth)}px`;
 };

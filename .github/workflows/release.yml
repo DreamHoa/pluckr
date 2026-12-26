@@ -1,9 +1,11 @@
 # 发版：在公开仓库推送 v* 标签后，检查 → 打正式安装包 → 建一个草稿 Release（附安装包、安卓 App、SHA-256），由人在网页上检查后点 Publish。
-# 只在公开仓库运行（开发仓库里这个文件不起作用）。正式包用 Cargo.toml 的完整优化（LTO、单路编译），和 windows.yml 推 main 时一样。
+# 只在公开仓库运行（开发仓库里这个文件不起作用）。正式包用 Cargo.toml 的完整优化（LTO、单路编译）。
 # 安卓 App 不在这里构建：仓库里的 src-tauri/phone/pluckr.apk 已经签好名，签名密钥不放到 GitHub 上。
 # 做法参考 Pot（pot-app/pot-desktop 的 .github/workflows/package.yml：打标签触发、Actions 打包、附件上传到 Release）；
 # 另加 GitHub 的构建来源证明（actions/attest-build-provenance），安装包没有代码签名，用它可以核对安装包确实由这个仓库的这次提交构建：
 #   gh attestation verify Pluckr_x.y.z_x64-setup.exe -R DreamHoa/pluckr
+# 第三方 action 一律锁提交号（标签能被挪到别的提交上，提交号不能），后面注明对应的版本；升级时两样一起改。
+# 编译（要跑第三方 action、npm 和 cargo 的依赖）只给读权限；能建 Release、出来源证明的权限只给最后的 publish，它只用 GitHub 自己的 action。
 name: release
 
 on:
@@ -14,25 +16,33 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
+env:
+  # 写死版本，不跟着 stable 变：正式包和验收时用同一个编译器
+  RUST_VERSION: "1.100.0"
+
 jobs:
-  # 不用 Windows 也能查的：插件和前端的单元测试、页面测试、Rust 单元测试和 clippy（和 windows.yml 的 check 相同）
+  # 不用 Windows 也能查的：插件和前端的单元测试、页面测试、Rust 单元测试和 clippy
   check:
     if: github.repository == 'DreamHoa/pluckr'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master，2026-12-10
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -53,41 +63,46 @@ jobs:
 
       - name: Rust 单元测试
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: clippy（有警告就算不过）
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
   build:
     needs: check
     runs-on: windows-latest
     timeout-minutes: 60
-    permissions:
-      contents: write # 建 Release
-      id-token: write # 构建来源证明
-      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 标签要和 package.json 的版本一致
+      - name: 标签要和各处写的版本一致
         shell: bash
         run: |
           v="$(node -p "require('./package.json').version")"
+          lock="$(node -p "require('./package-lock.json').version")"
+          toml="$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          cargo="$(grep -A1 '^name = "pluckr"' src-tauri/Cargo.lock | grep '^version = ' | cut -d'"' -f2)"
+          if [ "$lock" != "$v" ] || [ "$toml" != "$v" ] || [ "$cargo" != "$v" ]; then
+            echo "::error::版本不一致：package.json $v，package-lock.json $lock，Cargo.toml $toml，Cargo.lock $cargo"
+            exit 1
+          fi
           if [ "${GITHUB_REF_NAME}" != "v$v" ]; then
             echo "::error::标签 ${GITHUB_REF_NAME} 和 package.json 的版本 $v 对不上"
             exit 1
           fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master，2026-12-10
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
@@ -95,7 +110,7 @@ jobs:
 
       # 打包要的 NSIS：Tauri 自己的下载地址曾经一直回 504，所以缓存起来，没缓存时用 gh 从 Tauri 的发布页下好、放到 Tauri 找的位置。
       # Tauri 用之前会核对校验值，对不上就按原来的路重新下。版本取自 tauri-bundler 2.10.4 的 src/bundle/windows/nsis/mod.rs，升级 Tauri 时一起改
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: nsis
         with:
           path: ~/AppData/Local/tauri/NSIS
@@ -118,7 +133,7 @@ jobs:
         run: node plugins/translate/build-dict.mjs
 
       - name: 打 NSIS 安装包（正式包：完整优化）
-        run: npx tauri build --bundles nsis
+        run: npx tauri build --bundles nsis -- --locked
 
       - name: 整理附件
         shell: bash
@@ -128,7 +143,33 @@ jobs:
           cp src-tauri/phone/pluckr.apk "out/Pluckr_${VERSION}_android.apk"
           (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # 建 Release
+      id-token: write # 构建来源证明
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+
+      - name: 核对附件
+        run: |
+          (cd out && sha256sum -c SHA256SUMS.txt)
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: out/Pluckr_*
 
@@ -157,4 +198,4 @@ jobs:
           EOF
           # 版本带「-」的是测试版（如 1.1.0-beta.1）：标成 Pre-release，不会成为 Latest
           case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$GITHUB_REF_NAME" out/* --draft $pre --verify-tag --title "Pluckr $VERSION" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --draft $pre --verify-tag --title "Pluckr $VERSION" --notes-file notes.md

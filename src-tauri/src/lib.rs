@@ -4,10 +4,13 @@ mod clipboard;
 mod everything;
 mod files;
 mod foreground;
+mod fsutil;
 mod http;
 mod i18n;
 mod keys;
 mod lan;
+#[cfg(any(windows, test))]
+mod late_copy;
 pub mod log;
 mod panel;
 mod phone;
@@ -51,7 +54,6 @@ use tauri::ipc::Channel;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
@@ -69,6 +71,8 @@ pub struct AppState {
     plugins_dir: PathBuf,
     data_dir: PathBuf,
     settings_path: PathBuf,
+    /// 启动时设置文件读出来了没有。false = 文件在但读不了，内存里的是默认值：这次运行一律不写回，免得盖掉用户原来的设置
+    settings_readable: bool,
     plugins: Mutex<Vec<Plugin>>,
     settings: Mutex<Settings>,
     /// 已注册的快捷键编号 → 动作（shortcuts::apply 维护）
@@ -82,7 +86,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// 存设置只走这里
     fn save_settings(&self) -> Result<(), String> {
+        // 之后文件又能读了也不写：内存里是默认值加这次的改动，不是用户原来的那份。重新启动就读回来
+        if !self.settings_readable {
+            crate::log!(Warn, "启动时没读到设置文件，这次的改动不保存");
+            return Err(crate::tr!("设置文件无法读取，更改未保存。请重新启动 Pluckr", "The settings file couldn't be read, so your changes weren't saved. Restart Pluckr"));
+        }
         // 各插件 plugin.json 里 password 类型的设置项是密钥，落盘时加密（见 settings.rs 开头）；可以加多个的组里，副本的同名项（原名#n）也是。
         // 先取完放开插件列表的锁，再锁设置
         let secrets: Vec<(String, String, bool)> = self
@@ -111,6 +121,15 @@ impl AppState {
     fn reload_plugins(&self) {
         let features = self.settings.lock().unwrap().plugin_features.clone();
         *self.plugins.lock().unwrap() = plugins::load_all(&self.builtin_dir, &self.plugins_dir, &features);
+    }
+
+    /// 插件文件夹已经挪走：删它的数据，清掉设置里和它有关的，重读插件列表。中间哪样失败都做完，再报第一个错
+    fn forget_plugin(&self, id: &str) -> Result<(), String> {
+        let data = plugins::remove_data(id, &self.data_dir);
+        self.settings.lock().unwrap().forget_plugin(id);
+        self.reload_plugins();
+        let saved = self.save_settings();
+        data.and(saved)
     }
 
     /// 按插件 id 和功能 code 找一个没停用的功能（打开、固定、绑快捷键前都用它核对）。先取停用列表、放开设置锁，再锁插件列表
@@ -170,7 +189,7 @@ fn elevated() -> bool {
 // ───────────── 面板用的命令 ─────────────
 
 /// 面板搜索框：插件功能、本机应用、文件（文件搜索插件设置里勾了「在面板搜索中显示文件」才查）合成一个列表（见 rank_search）。
-/// 在后台线程跑（async）：问 Everything 要文件不卡界面
+/// 在后台线程跑（async）：问 Everything 要文件不卡界面；它正在启停时这次先不出文件（见 Engine::search_in_panel）
 #[tauri::command(async)]
 fn search_plugins(state: tauri::State<AppState>, query: String) -> Vec<Hit> {
     let (disabled, counts, show_files) = {
@@ -179,12 +198,11 @@ fn search_plugins(state: tauri::State<AppState>, query: String) -> Vec<Hit> {
     };
     let mut found = plugins::search(&state.plugins.lock().unwrap(), &disabled, &query);
     found.extend(state.apps.search(&query));
-    if show_files && query.trim().chars().count() >= everything::PANEL_MIN_CHARS {
-        let kind = everything::Kind::All;
-        match state.file_search.search(&query, kind, everything::SortBy::Modified, 0, everything::PANEL_MAX) {
-            Ok(files) => merge_files(&mut found, &files),
-            Err(e) => crate::log!(Debug, "面板搜索文件失败：{e}"),
-        }
+    if show_files
+        && query.trim().chars().count() >= everything::PANEL_MIN_CHARS
+        && let Some(files) = state.file_search.search_in_panel(&query)
+    {
+        merge_files(&mut found, &files);
     }
     rank_search(found, &counts)
 }
@@ -237,11 +255,12 @@ fn rank_search(mut found: Vec<(u8, Hit)>, counts: &BTreeMap<String, u32>) -> Vec
         .collect()
 }
 
-/// 打开本机应用（how：open 打开 / admin 以管理员身份运行 / locate 打开文件所在的位置），然后收起面板
-#[tauri::command]
-fn open_app(app: AppHandle, id: String, how: apps::How) -> Result<(), String> {
+/// 打开本机应用（name：面板上显示的名字，找不到时说给用户；how：open 打开 / admin 以管理员身份运行 / locate 打开文件所在的位置），然后收起面板。
+/// 在后台线程跑（async）：打开所在的位置要等资源管理器，它慢、或路径在连不上的网络盘上时不卡界面
+#[tauri::command(async)]
+fn open_app(app: AppHandle, id: String, name: String, how: apps::How) -> Result<(), String> {
     let found = app.state::<AppState>().apps.get(&id);
-    let a = found.ok_or_else(|| crate::tr!("未找到应用，可能已卸载：{id}", "App not found. It may have been uninstalled: {id}"))?;
+    let a = found.ok_or_else(|| crate::tr!("未找到「{name}」，可能已卸载", "Can't find \"{name}\". It may have been uninstalled"))?;
     crate::log!(Info, "打开应用「{}」（{how:?}）", a.name);
     apps::launch(&a, how)?;
     panel::hide(&app);
@@ -249,11 +268,11 @@ fn open_app(app: AppHandle, id: String, how: apps::How) -> Result<(), String> {
 }
 
 /// 面板搜索结果里的文件：how = open 打开 / admin 以管理员身份运行 / locate 打开文件所在的位置 / copy 复制路径，然后收起面板
-/// （照小工具的「复制路径」：点完收起）
-#[tauri::command]
+/// （照小工具的「复制路径」：点完收起）。在后台线程跑（async）：同 open_app，复制还要等 clipboard::exclusive
+#[tauri::command(async)]
 fn open_file_hit(app: AppHandle, path: String, how: String) -> Result<(), String> {
     if how == "copy" {
-        app.clipboard().write_text(path).map_err(|e| e.to_string())?;
+        clipboard::write_text(&app, &path)?;
     } else {
         let how = serde_json::from_value(json!(how)).map_err(|e| e.to_string())?;
         everything::act(&path, how)?;
@@ -362,10 +381,10 @@ fn host_call(
     let files = || files::Files::new(&state.data_dir, &plugin);
     let text = |name: &str| arg(name).as_str().map(str::to_string).ok_or_else(|| crate::tr!("{name} 必须是字符串", "{name} must be a string"));
     match method.as_str() {
-        "readClipboard" => app.clipboard().read_text().map(Value::String).map_err(|e| e.to_string()),
+        "readClipboard" => clipboard::read_text(&app).map(Value::String),
         "copyText" => {
             let text = arg("text").as_str().unwrap_or_default().to_string();
-            app.clipboard().write_text(text).map(|_| Value::Null).map_err(|e| e.to_string())
+            clipboard::write_text(&app, &text).map(|_| Value::Null)
         }
         "hideMainWindow" => {
             panel::hide(&app);
@@ -405,11 +424,13 @@ fn host_call(
             let s = state.settings.lock().unwrap();
             Ok(json!(m.settings_with_defaults(s.plugin_settings.get(&plugin))))
         }
-        "dbGet" => Ok(db().get(&key()?)),
+        "dbGet" => db().get(&key()?),
         "dbSet" => db().set(&key()?, arg("value")).map(|_| Value::Null),
         "dbRemove" => db().remove(&key()?).map(|_| Value::Null),
         "filesList" => files().list(arg("dir").as_str().unwrap_or_default(), arg("withText").as_bool().unwrap_or(false)),
         "filesRead" => files().read(&text("name")?).map(Value::String),
+        // create：只新建，已有同名的不写、返回 false
+        "filesWrite" if arg("create") == true => files().create(&text("name")?, &text("text")?).map(Value::Bool),
         "filesWrite" => files().write(&text("name")?, &text("text")?).map(|_| Value::Null),
         // 二进制由 bridge.js 转成 base64 送来（同 helper.fetch 的请求体）
         "filesWriteBytes" => {
@@ -732,7 +753,7 @@ struct Overview {
     data_dir: String,
 }
 
-/// async：查开机自启要调 schtasks，不占界面线程
+/// async：查开机自启要问任务计划程序，不占界面线程
 #[tauri::command]
 async fn overview(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Overview, String> {
     let s = state.settings.lock().unwrap().clone();
@@ -918,16 +939,16 @@ async fn remove_plugin(app: AppHandle, state: tauri::State<'_, AppState>, id: St
         return Err(crate::tr!("内置插件不能删除，只能停用", "Built-in plugins can't be removed, only turned off"));
     }
     close_plugin_windows(&app, &id);
-    plugins::remove(&id, &state.plugins_dir, &state.data_dir)?;
+    plugins::remove(&id, &state.plugins_dir)?;
+    // 插件文件已经没了：数据删不掉、设置存不下也照样往下做完，最后再报错，不然列表里留着一个打不开的插件
+    let forgotten = state.forget_plugin(&id);
     let dir = state.plugins_dir.clone();
     std::thread::spawn(move || plugins::empty_trash(&dir));
     #[cfg(windows)]
     clear_plugin_storage(&app, &id);
-    crate::log!(Info, "删除插件 {id}");
-    state.settings.lock().unwrap().forget_plugin(&id);
-    state.reload_plugins();
+    crate::log!(Info, "删除插件 {id}：{forgotten:?}");
     shortcuts::apply(&app);
-    state.save_settings()
+    forgotten
 }
 
 /// 删插件时清掉它网页的浏览器存储（localStorage、IndexedDB 等），同 id 再装是干净的。
@@ -1062,12 +1083,12 @@ fn change_shortcuts(
     Ok(canonical)
 }
 
-/// 设置已经改好：按新设置装快捷键，key 装不上就退回 old 再装一遍；装上了才存盘。改快捷键的命令都走这里
+/// 设置已经改好：按新设置装快捷键，key 装不上就把快捷键这几项退回 old 再装一遍；装上了才存盘。改快捷键的命令都走这里
 fn apply_or_rollback(app: &AppHandle, old: Settings, key: &str) -> Result<(), ShortcutError> {
     let state = app.state::<AppState>();
     if let Some(f) = shortcuts::apply(app).into_iter().find(|f| f.shortcut == key) {
         crate::log!(Warn, "快捷键 {key} 装不上，退回原设置：{}", f.reason);
-        *state.settings.lock().unwrap() = old;
+        state.settings.lock().unwrap().restore_shortcuts(old);
         shortcuts::apply(app);
         return Err(ShortcutError { message: f.reason, occupied: f.occupied });
     }
@@ -1079,19 +1100,18 @@ fn apply_or_rollback(app: &AppHandle, old: Settings, key: &str) -> Result<(), Sh
 #[tauri::command]
 fn set_panel_trigger(app: AppHandle, trigger: String, force: bool) -> Result<String, ShortcutError> {
     let state = app.state::<AppState>();
-    let current = state.settings.lock().unwrap().panel_trigger.clone();
+    let old = state.settings.lock().unwrap().clone();
     if [settings::MOUSE_BACK, settings::MOUSE_FORWARD, ""].contains(&trigger.as_str()) {
         {
             let mut s = state.settings.lock().unwrap();
             s.panel_trigger = trigger.clone();
             s.prune_forced();
         }
+        apply_or_rollback(&app, old, &trigger)?;
         crate::log!(Info, "面板唤起键改为 {trigger:?}");
-        shortcuts::apply(&app);
-        state.save_settings()?;
         return Ok(trigger);
     }
-    change_shortcuts(&app, &trigger, Some(&current), force, |s, canonical| s.panel_trigger = canonical)
+    change_shortcuts(&app, &trigger, Some(&old.panel_trigger), force, |s, canonical| s.panel_trigger = canonical)
 }
 
 /// 「划词后直接显示结果」总开关
@@ -1443,8 +1463,11 @@ fn show_settings(app: &AppHandle, tab: Option<&str>) {
             .center()
             .build();
         // 建好就设显示比例，页面一出来就是这个大小（页面加载完成时 on_page_load 还会再设一次）
-        if let Ok(w) = w {
-            let _ = w.set_zoom(z);
+        match w {
+            Ok(w) => {
+                let _ = w.set_zoom(z);
+            }
+            Err(e) => crate::log!(Error, "建设置窗口失败：{e}"),
         }
     });
 }
@@ -1524,7 +1547,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 /// 第一次运行默认打开开机自启；之后以用户的选择为准。已打开时顺手刷新程序路径和方式
-/// （重装到别处、改了「以管理员身份运行」都能对上）。要调 schtasks，放到后台线程，不拖慢启动
+/// （重装到别处、改了「以管理员身份运行」都能对上）。要问任务计划程序，放到后台线程，不拖慢启动
 #[cfg(windows)]
 fn init_autostart(app: AppHandle) {
     if cfg!(debug_assertions) {
@@ -1554,7 +1577,10 @@ pub fn run() {
     let base = if cfg!(windows) { std::env::var_os("APPDATA") } else { std::env::var_os("XDG_DATA_HOME") }
         .map(PathBuf::from)
         .map(|d| d.join(&id));
-    let early = base.as_ref().map(|b| settings::load(&b.join("settings.json"))).unwrap_or_default();
+    // 读不了就先按默认值，不写回；setup 里会再读一次
+    let early = base.as_ref().map_or_else(|| Ok(Settings::default()), |b| settings::load(&b.join("settings.json")));
+    let early_error = early.as_ref().err().cloned();
+    let early = early.unwrap_or_default();
     i18n::init(&early.language);
     if let Some(b) = &base {
         log::init(b, early.log_level);
@@ -1566,8 +1592,12 @@ pub fn run() {
         elevated(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
+    if let Some(e) = early_error {
+        crate::log!(Warn, "第一次读设置失败，先按默认值：{e}");
+    }
     #[cfg(windows)]
     if elevation::early_exit(&id, early.run_as_admin) {
+        log::flush();
         return;
     }
     tauri::Builder::default()
@@ -1729,7 +1759,19 @@ pub fn run() {
             std::fs::create_dir_all(&plugins_dir)?;
             std::fs::create_dir_all(&data_dir)?;
             let settings_path = base.join("settings.json");
-            let mut s = settings::load(&settings_path);
+            let loaded = settings::load(&settings_path);
+            let settings_readable = loaded.is_ok();
+            let mut s = loaded.unwrap_or_else(|e| {
+                crate::log!(Error, "读设置失败，这次按默认值运行、不保存设置：{e}");
+                Settings::default()
+            });
+            // 第一次没读到、这次读到了：语言和日志级别换成用户存的，不然下面会把按系统定的语言写回去
+            if settings_readable {
+                log::set_level(s.log_level);
+                if i18n::known(&s.language) {
+                    i18n::set(&s.language);
+                }
+            }
             // 界面语言启动时已经定了（i18n::init）；设置里还没有（新装、旧版本升上来）就写进去，下面存一次
             let detected = s.language != i18n::lang();
             if detected {
@@ -1739,6 +1781,7 @@ pub fn run() {
             apply_theme(app.handle(), s.theme);
             let resources = app.path().resource_dir()?;
             let builtin_dir = resources.join("builtin-plugins");
+            plugins::restore_interrupted(&plugins_dir);
             // 以前导入过、现在随软件自带的插件：数据文件夹里那份旧的清掉（后台删，不拖慢启动）
             if plugins::retire_shadowed(&builtin_dir, &plugins_dir) > 0 {
                 let dir = plugins_dir.clone();
@@ -1750,17 +1793,28 @@ pub fn run() {
                 plugins_dir,
                 data_dir,
                 settings_path,
+                settings_readable,
                 settings: Mutex::new(s),
                 shortcut_actions: Mutex::new(HashMap::new()),
                 apps: apps::Apps::new(base.join("apps")),
                 // 随安装包带的 Everything（tauri.windows.conf.json 映射到安装目录 everything/）
-                file_search: everything::Engine::new(resources.join("everything").join("everything.exe"), base.join("everything")),
+                file_search: everything::Engine::new(resources.join("everything").join("everything.exe"), base.join("everything"), {
+                    let app = app.handle().clone();
+                    Box::new(move || sync_file_search(&app))
+                }),
                 // 安卓 App 的安装包（GET /app 给手机下载）：源文件 src-tauri/phone/pluckr.apk（android/build.sh 生成），打包时映射到 phone/（tauri.conf.json）
                 phone: phone::Engine::new(std::sync::Arc::new(phone::AppHost(app.handle().clone())), resources.join("phone").join("pluckr.apk")),
             });
             init_file_search(&app.state::<AppState>());
             sync_file_search(app.handle());
-            sync_phone(app.handle());
+            {
+                let app = app.handle().clone();
+                std::thread::spawn(move || app.state::<AppState>().file_search.prune_icons());
+            }
+            // 不知道用户关没关手机互传，就先不监听端口
+            if settings_readable {
+                sync_phone(app.handle());
+            }
             // 本机地址变了（连上 Wi-Fi、换网、睡眠唤醒）就按新地址重新宣告电脑名；系统通知，不轮询
             #[cfg(windows)]
             {
@@ -1775,9 +1829,18 @@ pub fn run() {
             let errors = shortcuts::apply(app.handle());
             if !errors.is_empty() {
                 let list: Vec<String> =
-                    errors.into_iter().map(|f| format!("{}：{}", f.shortcut, f.reason)).collect();
+                    errors.into_iter().map(|f| format!("{}：{}", shortcuts::label(&f.shortcut), f.reason)).collect();
                 app.dialog()
                     .message(crate::tr!("以下快捷键无法使用，可在「设置 → 快捷键」中更换：\n{}", "The following shortcuts can't be used. Change them in Settings → Shortcuts:\n{}", list.join("\n")))
+                    .kind(MessageDialogKind::Warning)
+                    .show(|_| {});
+            }
+            if !settings_readable {
+                app.dialog()
+                    .message(crate::tr!(
+                        "无法读取设置文件，本次使用默认设置，更改不会保存。请关闭占用该文件的程序，然后重新启动 Pluckr。",
+                        "Pluckr couldn't read its settings file. Default settings are in use and changes won't be saved. Close any program using the file, then restart Pluckr."
+                    ))
                     .kind(MessageDialogKind::Warning)
                     .show(|_| {});
             }
@@ -1785,8 +1848,11 @@ pub fn run() {
             if detected {
                 let _ = app.state::<AppState>().save_settings();
             }
+            // 读不到设置时「第一次运行」「以管理员身份运行」都不可信，不动系统里的开机自启
             #[cfg(windows)]
-            init_autostart(app.handle().clone());
+            if settings_readable {
+                init_autostart(app.handle().clone());
+            }
             Ok(())
         })
         .build(context)
@@ -1796,6 +1862,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<AppState>().file_search.shutdown();
                 app.state::<AppState>().phone.shutdown();
+                log::flush();
             }
         });
 }
@@ -1899,6 +1966,63 @@ mod tests {
         assert_eq!(out.last().unwrap().label, "翻译", "功能不算在应用的上限里");
     }
 
+    fn state_in(root: &std::path::Path) -> AppState {
+        AppState {
+            builtin_dir: root.join("builtin"),
+            plugins_dir: root.join("plugins"),
+            data_dir: root.to_path_buf(),
+            settings_path: root.join("settings.json"),
+            settings_readable: true,
+            plugins: Mutex::default(),
+            settings: Mutex::default(),
+            shortcut_actions: Mutex::default(),
+            apps: apps::Apps::new(root.join("apps")),
+            file_search: everything::Engine::new(root.join("everything.exe"), root.join("everything"), Box::new(|| {})),
+            phone: phone::Engine::new(std::sync::Arc::new(phone::fake::Fake::default()), root.join("phone.apk")),
+        }
+    }
+
+    #[test]
+    fn settings_that_could_not_be_read_are_never_written_back() {
+        let root = std::env::temp_dir().join(format!("pluckr-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = state_in(&root);
+        std::fs::write(&state.settings_path, "用户原来的").unwrap();
+        // 启动时没读到：各个改设置的命令最后都走 save_settings，一律报错、文件不动
+        state.settings_readable = false;
+        state.settings.lock().unwrap().auto_run = false;
+        assert!(state.save_settings().is_err());
+        assert_eq!(std::fs::read_to_string(&state.settings_path).unwrap(), "用户原来的");
+        // 对照：读到了就照常写
+        state.settings_readable = true;
+        state.save_settings().unwrap();
+        assert!(!settings::load(&state.settings_path).unwrap().auto_run);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn removing_a_plugin_finishes_even_when_its_data_cannot_be_deleted() {
+        let root = std::env::temp_dir().join(format!("pluckr-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = state_in(&root);
+        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples");
+        import_many(&state, vec![examples.join("hello-plugin")], |_| {});
+        assert!(state.plugin_dir("hello").is_some());
+        state.settings.lock().unwrap().panel_pins.push(FeatureRef { plugin: "hello".into(), code: "x".into() });
+        // hello.json 是个文件夹，按文件删会失败；hello/ 是正常的数据文件夹
+        std::fs::create_dir_all(root.join("hello.json")).unwrap();
+        std::fs::create_dir_all(root.join("hello")).unwrap();
+        plugins::remove("hello", &state.plugins_dir).unwrap();
+        assert!(state.forget_plugin("hello").is_err(), "数据没删掉要报错");
+        assert!(state.plugin_dir("hello").is_none(), "插件列表里没有它了");
+        let pinned = |s: &Settings| s.panel_pins.iter().any(|f| f.plugin == "hello");
+        assert!(!pinned(&state.settings.lock().unwrap()));
+        assert!(!pinned(&settings::load(&state.settings_path).unwrap()), "也存盘了");
+        assert!(!root.join("hello").exists(), "另一份数据照删");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn import_many_reports_each_and_keeps_going_after_a_failure() {
         let root = std::env::temp_dir().join(format!("pluckr-import-many-{}", std::process::id()));
@@ -1907,18 +2031,7 @@ mod tests {
         // 干扰数据：夹在中间、没有 plugin.json 的文件夹
         let bad = root.join("not-a-plugin");
         std::fs::create_dir_all(&bad).unwrap();
-        let state = AppState {
-            builtin_dir: root.join("builtin"),
-            plugins_dir: root.join("plugins"),
-            data_dir: root.clone(),
-            settings_path: root.join("settings.json"),
-            plugins: Mutex::default(),
-            settings: Mutex::default(),
-            shortcut_actions: Mutex::default(),
-            apps: apps::Apps::new(root.join("apps")),
-            file_search: everything::Engine::new(root.join("everything.exe"), root.join("everything")),
-            phone: phone::Engine::new(std::sync::Arc::new(phone::fake::Fake::default()), root.join("phone.apk")),
-        };
+        let state = state_in(&root);
         let results = import_many(&state, vec![examples.join("hello-plugin"), bad, examples.join("../builtin-plugins/web-search")], |_| {});
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].as_ref().unwrap().id, "hello");

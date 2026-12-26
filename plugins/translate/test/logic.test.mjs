@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { lookup, packLoader, packShards, parseExchange, shardName } from "../lib/dict.js";
 import { createJob } from "../lib/job.js";
 import { createHash } from "node:crypto";
-import { aliyunSignature, enabledServices, LANGUAGES, SERVICES, sseText } from "../lib/services.js";
+import { aliyunSignature, enabledServices, LANGUAGES, SERVICES, sseReader } from "../lib/services.js";
 import { md5 } from "../lib/sign.js";
 import { marks, rankMap, suggest } from "../lib/spell.js";
 import { asWord, sourceOf, targetOf } from "../lib/text.js";
@@ -183,7 +183,7 @@ test("OpenAI 兼容加了几个：开着的副本才用，各用各的设置和�
   assert.equal(first.name, "公司的");
   assert.equal(JSON.parse(first.request("hi", "zh", s).body).model, "m1");
   // 副本也能边收边显示、出错照常报
-  assert.equal(typeof list[0].partial, "function");
+  assert.equal(typeof list[0].stream, "function");
   assert.throws(() => list[0].parse({ status: 401, text: '{"error":{"message":"Invalid key"}}' }, s), /Invalid key/);
 });
 
@@ -262,17 +262,83 @@ test("OpenAI 兼容：流式回应边收边拼，没收全的那一行先不算"
     delta("世界") +
     'data: {"choices":[],"usage":{"total_tokens":9}}\r\n\r\n' +
     "data: [DONE]\n\n";
-  assert.equal(sseText(full), "你好，世界");
+  const read = (...chunks) => {
+    const r = sseReader();
+    for (const c of chunks) r.push(c);
+    return r.end();
+  };
+  assert.equal(read(full).text, "你好，世界");
   // 一条 data 被切成两段：前半段到「好，」那一行的中间，只算已经完整的「你」；后半段来了才有「好，」
   const cut = full.indexOf(delta("好，")) + 20;
-  assert.equal(sseText(full.slice(0, cut)), "你");
-  assert.equal(sseText(full.slice(0, cut + delta("好，").length)), "你好，");
-  assert.equal(svc("openai").partial(full.slice(0, cut)), "你");
+  const r = svc("openai").stream();
+  assert.equal(r.push(full.slice(0, cut)), "你");
+  assert.equal(r.push(full.slice(cut, cut + delta("好，").length)), "你好，");
+  assert.equal(r.push(full.slice(cut + delta("好，").length)), "你好，世界");
+  // 切在任意位置、一个字一个字地到、换行是 CRLF、最后一行没有换行：都和整段一次给的一样
+  const tail = "data: [DONE]\n\n";
+  for (const raw of [full, full.replace(/\r?\n/g, "\r\n"), full.slice(0, -tail.length).trimEnd() + "\n\n" + delta("！").trimEnd()]) {
+    const whole = read(raw);
+    assert.equal(whole.text, raw === full || raw.includes("DONE") ? "你好，世界" : "你好，世界！");
+    for (let i = 0; i <= raw.length; i++) assert.deepEqual(read(raw.slice(0, i), raw.slice(i)), whole, `切在第 ${i} 个字`);
+    assert.deepEqual(read(...raw), whole);
+  }
   // 收完后整段交给 parse
   assert.equal(svc("openai").parse({ status: 200, text: delta(" 你好") + delta("\n") + "data: [DONE]\n\n" }), "你好");
   assert.throws(() => svc("openai").parse({ status: 200, text: "data: [DONE]\n\n" }), /没有译文/);
   // 干扰数据：出错时回的是一整个 JSON，哪怕里面有 data 字样也照 JSON 读
   assert.throws(() => svc("openai").parse({ status: 429, text: '{"error":{"message":"data: too many"}}' }), /HTTP 429：data: too many/);
+});
+
+test("OpenAI 兼容：流里报错就报出服务给的原因，不把收到的半截当译文；没翻完就停的认得出来", () => {
+  const data = (x) => `data: ${JSON.stringify(x)}\n\n`;
+  const delta = (content, more) => data({ choices: [{ delta: { content }, ...more }] });
+  const parse = (text) => svc("openai").parse({ status: 200, text });
+  const err = { error: { message: "rate limit exceeded", type: "rate_limit", code: 429 } };
+  assert.throws(() => parse(delta("前半句") + data(err)), /^Error: HTTP 200：rate limit exceeded$/, "中途");
+  assert.throws(() => parse(data(err)), /^Error: HTTP 200：rate limit exceeded$/, "一开始");
+  assert.throws(() => parse(delta("前半句") + data(err).trimEnd()), /rate limit exceeded/, "最后一行没有换行");
+  assert.throws(() => parse(delta("前半句") + data({ ...err, choices: [{ delta: { content: "" }, finish_reason: "error" }] })), /rate limit exceeded/, "和 choices 写在一起");
+  assert.throws(() => parse(delta("前半句") + "event: error\n" + data({ object: "error", message: "out of memory", code: 500 })), /out of memory/, "没有包在 error 里");
+  assert.throws(() => parse(delta("前半句") + data({ error: "upstream closed" })), /HTTP 200：upstream closed/, "只有一句话");
+  // 干扰数据：每条都带 error: null 的服务；译文里正好有 error 字样
+  assert.equal(parse(data({ error: null, choices: [{ delta: { content: '{"error":"x"}' } }] })), '{"error":"x"}');
+  // 超过长度上限停下：cut = true，译文照给
+  const read = (text) => {
+    const r = sseReader();
+    r.push(text);
+    return r.end();
+  };
+  const cut = delta("前半") + delta("", { finish_reason: "length" }) + "data: [DONE]\n\n";
+  assert.deepEqual(read(cut), { text: "前半", error: "", cut: true });
+  assert.equal(parse(cut), "前半");
+  // 流式、一整个 JSON 都认得出；对照只差停下的原因
+  const isCut = (text) => svc("openai").cut({ status: 200, text });
+  assert.equal(isCut(cut), true);
+  assert.equal(isCut(cut.replace('"length"', '"stop"')), false);
+  const whole = (finish_reason) => JSON.stringify({ choices: [{ message: { content: "前半" }, finish_reason }] });
+  assert.equal(isCut(whole("length")), true);
+  assert.equal(isCut(whole("stop")), false);
+  // 干扰数据：只差停下的原因
+  assert.deepEqual(read(cut.replace('"length"', '"stop"')), { text: "前半", error: "", cut: false });
+});
+
+test("回应是 200 但没有译文：说「响应中没有译文」，服务写了原因的报原因，不露出程序自己的错误", () => {
+  const empty = { google: { data: {} }, azure: {}, baidu: {}, alibaba: { Code: "200" }, deepl: {}, openai: {} };
+  assert.deepEqual(Object.keys(empty).sort(), SERVICES.map((s) => s.id).sort(), "每家都测到");
+  for (const [id, body] of Object.entries(empty)) {
+    for (const b of [body, null, [], "x"]) assert.throws(() => svc(id).parse(ok(b), {}), (e) => /没有译文|^HTTP 200/.test(e.message) && !/undefined|null|function/.test(e.message), `${id} ${JSON.stringify(b)}`);
+    assert.throws(() => svc(id).parse(ok(body), {}), /^Error: 响应中没有译文$/, id);
+  }
+  // 有外壳、里面缺字段或是空的
+  assert.throws(() => svc("google").parse(ok({ data: { translations: [{}] } })), /没有译文/);
+  assert.throws(() => svc("azure").parse(ok([])), /没有译文/);
+  assert.throws(() => svc("alibaba").parse(ok({ Code: "200", Message: "success", Data: {} })), /没有译文/);
+  // 状态码是 200，内容却是错误说明
+  assert.throws(() => svc("google").parse(ok({ error: { message: "API key expired" } })), /^Error: HTTP 200：API key expired$/);
+  assert.throws(() => svc("deepl").parse(ok({ message: "Quota exceeded" })), /^Error: HTTP 200：Quota exceeded$/);
+  assert.throws(() => svc("openai").parse(ok({ error: { message: "model not found" } })), /^Error: HTTP 200：model not found$/);
+  // 干扰数据：正常的回应里也带着 message，不受影响
+  assert.equal(svc("deepl").parse(ok({ message: "ok", translations: [{ text: "你好" }] })), "你好");
 });
 
 test("各家都认得全部译文语言（不会落到默认值）", () => {
@@ -380,6 +446,14 @@ test("拼写纠正：不该纠正的不纠正", () => {
   assert.equal(suggest("wnet", RANKS)[0], "went");
 });
 
+test("拼写纠正：超过 25 个字母的不猜（差两处的写法太多，会卡住页面）", () => {
+  const long = "electroencephalographicall"; // 26 个字母
+  const ranks = rankMap([long, long.slice(0, 25), "electroencephalographically"]);
+  const typo = (w) => `${w.slice(0, 4)}${w[5]}${w[4]}${w.slice(6)}`; // 对调两个字母
+  assert.deepEqual(suggest(typo(long.slice(0, 25)), ranks), [long.slice(0, 25)], "25 个照猜");
+  assert.deepEqual(suggest(typo(long), ranks), [], "26 个不猜");
+});
+
 test("标红：错的字母、漏字母的位置", () => {
   assert.equal(show("recieve", "receive"), "rec[i][e]ve"); // 对调
   assert.equal(show("recive", "receive"), "rec‸ive"); // 漏了
@@ -415,7 +489,7 @@ test("同一段文字每家只问一次：来回切、还没回来时再问都�
   const send = async (s) => {
     sent.push(s.id);
     if (s.id === "c" && broken) throw new Error("网络不通");
-    return `${s.id} 的译文`;
+    return { out: `${s.id} 的译文` };
   };
   const [a, b, c] = ["a", "b", "c"].map((id) => ({ id }));
   const job = createJob("hello", send);
@@ -449,14 +523,14 @@ test("边收边出的服务：中途的译文记在 partial 里并通知 onParti
   assert.deepEqual(seen, [["a", "你"], ["a", "你好"]]);
   // 干扰数据：没在翻的那家没有中途结果
   assert.deepEqual(job.partial, { a: "你好" });
-  finish("你好，世界");
-  assert.deepEqual(await asked, { out: "你好，世界" });
+  finish({ out: "你好，世界", cut: true });
+  assert.deepEqual(await asked, { out: "你好，世界", cut: true });
   assert.deepEqual(job.partial, {});
 });
 
 test("带过来的已翻好的结果不再发请求，没带的照常发", async () => {
   const sent = [];
-  const job = createJob("hello", async (s) => (sent.push(s.id), "新翻的"), { a: { out: "带来的" } });
+  const job = createJob("hello", async (s) => (sent.push(s.id), { out: "新翻的" }), { a: { out: "带来的" } });
   assert.deepEqual(await job.ask({ id: "a" }), { out: "带来的" });
   assert.deepEqual(await job.ask({ id: "b" }), { out: "新翻的" });
   assert.deepEqual(sent, ["b"]);

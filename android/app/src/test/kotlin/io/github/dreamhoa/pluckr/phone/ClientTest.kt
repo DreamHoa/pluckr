@@ -144,6 +144,99 @@ class ClientTest {
         assertTrue(e is java.io.IOException)
     }
 
+    @Test fun failingToReadTheLocalFileIsNotAConnectionError() {
+        val broken = object : java.io.InputStream() {
+            override fun read(): Int = throw java.io.IOException("EIO")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = throw java.io.IOException("EIO")
+        }
+        val e = runCatching { client.sendFile("a.bin", "application/octet-stream", 10, broken) }.exceptionOrNull()
+        assertTrue("$e", e is LocalException && e.reading)
+    }
+
+    @Test fun failingToSaveADownloadIsNotAConnectionError() {
+        respond = { ex, _ -> reply(ex, 200, "some content") }
+        val e = runCatching { client.download(0) { d -> d.input.read(); throw java.io.IOException("ENOSPC") } }.exceptionOrNull()
+        assertTrue("$e", e is LocalException && !e.reading)
+    }
+
+    /** 走 sendSource 发 content，来源报的大小是 reported；返回（电脑端收全的文件内容，打开了几次来源） */
+    private fun sendReported(content: ByteArray, reported: Long): Pair<ByteArray, Int> {
+        val dir = java.nio.file.Files.createTempDirectory("send").toFile()
+        var opened = 0
+        val progress = ArrayList<Pair<Long, Long>>()
+        try {
+            client.sendSource("a.bin", "application/octet-stream", reported, dir, { opened++; ByteArrayInputStream(content) }) { sent, total -> progress += sent to total }
+            assertEquals("temp file left behind", 0, dir.list()!!.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+        if (content.isNotEmpty()) assertEquals(content.size.toLong() to content.size.toLong(), progress.last())
+        val s = last.get()
+        val boundary = s.headers.getValue("content-type").substringAfter("boundary=")
+        val head = multipartHead(boundary, "a.bin", "application/octet-stream").size
+        return s.body.copyOfRange(head, s.body.size - multipartTail(boundary).size) to opened
+    }
+
+    @Test fun wrongReportedSizeStillSendsTheWholeFile() {
+        val content = ByteArray(200_001) { (it * 31 + 7).toByte() }
+        // 报大了、报小了、报 0、不知道：都收全；报对了只打开一次，不绕缓存文件
+        for ((reported, opens) in listOf(300_000L to 2, 100_000L to 2, 200_000L to 2, 0L to 2, -1L to 1, 200_001L to 1)) {
+            val (got, opened) = sendReported(content, reported)
+            assertArrayEquals("reported $reported", content, got)
+            assertEquals("reported $reported", opens, opened)
+        }
+        assertEquals(0 to 1, sendReported(ByteArray(0), 0).let { it.first.size to it.second })
+    }
+
+    @Test fun sourceThatCannotBeOpenedOrCachedIsALocalError() {
+        val dir = java.nio.file.Files.createTempDirectory("send").toFile()
+        val gone = java.io.File(dir, "gone")
+        val open = runCatching { client.sendSource("a", "text/plain", 3, dir, { throw java.io.FileNotFoundException("a") }) }.exceptionOrNull()
+        val cache = runCatching { client.sendSource("a", "text/plain", -1, gone, { ByteArrayInputStream(ByteArray(3)) }) }.exceptionOrNull()
+        dir.deleteRecursively()
+        assertTrue("$open", open is LocalException && open.reading)
+        assertTrue("$cache", cache is LocalException && !cache.reading)
+        assertEquals(null, last.get())
+    }
+
+    @Test fun abortStopsTheCurrentAndLaterRequests() {
+        // 在两次读之间中断。不测「正卡在读」时从别的线程中断：JDK 的 disconnect 会等那次读完，安卓的不等
+        respond = { ex, _ -> reply(ex, 200, "x".repeat(1000)) }
+        val e = runCatching { client.download(0) { d -> d.input.read(); client.abort(); while (d.input.read() >= 0) Unit; throw java.io.IOException("cut") } }.exceptionOrNull()
+        assertTrue("$e", e is AbortedException)
+        last.set(null)
+        assertTrue(runCatching { client.ping() }.exceptionOrNull() is AbortedException)
+        assertTrue(runCatching { client.sendSource("a", "text/plain", 1, java.io.File("."), { ByteArrayInputStream(ByteArray(1)) }) }.exceptionOrNull() is AbortedException)
+        assertEquals(null, last.get())
+    }
+
+    @Test fun pendingTextsAreMatchedByIdNotByOrder() {
+        val texts = PendingTexts()
+        texts.put("A") // 这一份的启动没送到服务，没人来取
+        val b = texts.put("B")
+        assertEquals("B", texts.take(b))
+        assertEquals(null, texts.take(b))
+        assertEquals(null, texts.take(null))
+    }
+
+    @Test fun losingTheConnectionDuringADownloadIsStillAConnectionError() {
+        // 分块回应，说好 100 字节只给 4 个就断开（固定长度的回应提前断开，JDK 当成正常结束，测不出来；安卓会报错）
+        server.stop(0)
+        val socket = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            socket.accept().use { s ->
+                val head = StringBuilder()
+                while (!head.endsWith("\r\n\r\n")) head.append(s.getInputStream().read().toChar())
+                s.getOutputStream().write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n64\r\nabcd".toByteArray())
+            }
+        }
+        t.start()
+        val e = runCatching { PcClient(Address("127.0.0.1", socket.localPort), key).download(0) { it.input.readBytes() } }.exceptionOrNull()
+        t.join()
+        socket.close()
+        assertTrue("$e", e is TransferException && e.status == 0)
+    }
+
     @Test fun clipboardTextAndFilesAndEmpty() {
         respond = { ex, _ -> reply(ex, 200, """{"type":"text","text":"hi"}""") }
         assertEquals(ClipboardReply.Text("hi"), client.clipboard())

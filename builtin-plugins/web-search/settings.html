@@ -37,41 +37,70 @@
       const TRASH =
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>';
 
+      // 整个列表重建，只在增删时用。改一行里的内容只更新这一行（refresh）：重建会把正拿着焦点、正被按下的控件换掉，
+      // Tab 过去的焦点、按下的那一下都落空
       function render() {
-        const list = $("list");
-        list.replaceChildren();
-        engines.forEach((e, i) => {
-          const row = document.createElement("div");
-          row.className = "row" + (e.on ? "" : " off");
-          const on = Object.assign(document.createElement("input"), { type: "checkbox", className: "switch", checked: e.on });
-          on.id = `engine-on-${e.code ?? i}`;
-          on.setAttribute("aria-label", L(`启用 ${e.name}`, `Turn on ${e.name}`));
-          on.onchange = () => update(i, { on: on.checked });
-          const name = Object.assign(document.createElement("input"), { type: "text", className: "name", value: e.name, placeholder: L("名称", "Name"), spellcheck: false });
-          name.setAttribute("aria-label", L("名称", "Name"));
-          name.onchange = () => update(i, { name: name.value.trim() });
-          const url = Object.assign(document.createElement("input"), { type: "text", value: e.url, placeholder: "https://example.com/search?q=%s", spellcheck: false });
-          url.setAttribute("aria-label", L(`${e.name} 的网址`, `${e.name} URL`));
-          url.onchange = () => update(i, { url: url.value.trim() });
-          const del = Object.assign(document.createElement("button"), { className: "del", innerHTML: TRASH, title: L(`删除 ${e.name}`, `Remove ${e.name}`) });
-          del.setAttribute("aria-label", L(`删除 ${e.name}`, `Remove ${e.name}`));
-          del.onclick = () => {
-            engines.splice(i, 1);
-            render();
-          };
-          row.append(on, name, url, del);
-          list.append(row);
-          const problem = problemOf(e);
-          if (problem) list.append(Object.assign(document.createElement("div"), { className: "error", textContent: problem }));
-        });
-        // 量 body 本身：documentElement.scrollHeight 至少是 iframe 现在的高度，量不出比它矮的，下面会空一大块
-        helper.setHeight(Math.ceil(document.body.getBoundingClientRect().height));
+        $("list").replaceChildren(...engines.map(rowOf));
+        for (const row of [...$("list").children]) row.refresh();
+        fit();
       }
 
-      function update(i, changes) {
-        engines[i] = { ...engines[i], ...changes };
-        render();
+      // 量 body 本身：documentElement.scrollHeight 至少是 iframe 现在的高度，量不出比它矮的，下面会空一大块
+      const fit = () => helper.setHeight(Math.ceil(document.body.getBoundingClientRect().height));
+
+      function rowOf(e, i) {
+        const row = document.createElement("div");
+        const on = Object.assign(document.createElement("input"), { type: "checkbox", className: "switch", checked: e.on });
+        on.id = `engine-on-${e.code ?? i}`;
+        on.onchange = () => update({ on: on.checked });
+        const name = Object.assign(document.createElement("input"), { type: "text", className: "name", value: e.name, placeholder: L("名称", "Name"), spellcheck: false });
+        name.setAttribute("aria-label", L("名称", "Name"));
+        name.onchange = () => update({ name: (name.value = name.value.trim()) });
+        const url = Object.assign(document.createElement("input"), { type: "text", value: e.url, placeholder: "https://example.com/search?q=%s", spellcheck: false });
+        url.onchange = () => update({ url: (url.value = url.value.trim()) });
+        const del = Object.assign(document.createElement("button"), { className: "del", innerHTML: TRASH });
+        del.onclick = () => {
+          engines.splice(engines.indexOf(e), 1);
+          render();
+        };
+        row.append(on, name, url, del);
+        const error = Object.assign(document.createElement("div"), { className: "error" });
+
+        const update = (changes) => {
+          Object.assign(e, changes);
+          whenReleased(() => {
+            row.refresh();
+            fit();
+          });
+        };
+        // 按这个引擎现在的内容更新这一行：变灰、按名字说的那几句话、下面的错误
+        row.refresh = () => {
+          row.className = "row" + (e.on ? "" : " off");
+          on.setAttribute("aria-label", L(`启用 ${e.name}`, `Turn on ${e.name}`));
+          url.setAttribute("aria-label", L(`${e.name} 的网址`, `${e.name} URL`));
+          del.title = L(`删除 ${e.name}`, `Remove ${e.name}`);
+          del.setAttribute("aria-label", del.title);
+          error.textContent = problemOf(e) ?? "";
+          if (error.textContent) row.after(error);
+          else error.remove();
+        };
+        return row;
       }
+
+      // 改完文字直接去点别的控件时，按下的那一刻才算改完。错误行这时出现或消失会把下面几行推开，
+      // 松手时鼠标下已经不是按下的那个按钮，这一下就不算点击：等松手（点击也处理完）再更新
+      let pressed = false;
+      const waiting = [];
+      function whenReleased(fn) {
+        if (pressed) waiting.push(fn);
+        else fn();
+      }
+      const released = () => {
+        pressed = false;
+        waiting.splice(0).forEach((fn) => fn());
+      };
+      addEventListener("pointerdown", () => (pressed = true), true);
+      for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => setTimeout(released), true);
 
       // 有填错的不存（错的那行下面有红字），设置窗口弹出这句话
       helper.onSave(async () => {

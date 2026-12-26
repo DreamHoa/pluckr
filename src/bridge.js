@@ -5,21 +5,46 @@
 // host_call 在 Rust 那边是多个线程同时跑，所以这里排好队一个接一个发：插件先存的先落盘（fetch 不排队，免得等网络时存不了数据）
 import { invoke, Channel } from "@tauri-apps/api/core";
 
+// 已经加载好的插件页面（它的 window）：给它发过 enter，或收到过它的宿主接口调用（脚本先于图片等加载完时，调用比 enter 早）。
+// 不在里面的页面还没开始用，给它发消息只会丢掉，等回话是白等
+const ready = new WeakSet();
+// 收到过 enter 的插件页面，和正在等它收到的（见 leave 的 carrying）
+const entered = new WeakSet();
+const entering = new Map(); // 插件页面的 window → 发 enter 时调的
+
 // 插件页面加载完（或再次被打开）时告诉它：{ code 哪个功能, text 拿到什么文字, type 怎么打开的（plugins.rs 的 Hit.kind）,
 // files 选中的文件（[{ path, name }]，没选文件就是空的）}，加上 where 在哪里（auto 自动运行区 / panel 面板 / window 独立窗口）
 export function enter(frame, payload, where) {
-  frame?.contentWindow?.postMessage({ __helper: 1, event: "enter", payload: { files: [], ...payload, where } }, "*");
+  const win = frame?.contentWindow;
+  if (!win) return;
+  ready.add(win);
+  win.postMessage({ __helper: 1, event: "enter", payload: { files: [], ...payload, where } }, "*");
+  entered.add(win);
+  entering.get(win)?.();
 }
 
 // 插件页面要被卸掉（面板藏起、返回、分离、关独立窗口……）前先调这个：通知插件（helper.onPluginOut），
 // 等它回「存好了」再卸，最多等 OUT_WAIT 毫秒（照 uTools 的 onPluginOut）。等的期间页面照常在、宿主接口照常能调。
-// 同一个页面只通知一次，再调直接返回（例如分离时先通知过，随后面板藏起又调一次）
+// 同一个页面只通知一次，再调直接返回（例如分离时先通知过，随后面板藏起又调一次）。还没加载好的页面没有东西要存，直接返回；
+// 只有 carrying（带着选中的文字、文件打开的，例如「记到备忘录」）先等它加载好、内容送到，不然用户选的那段就丢了，同样最多等 OUT_WAIT
 const OUT_WAIT = 500;
 const waiting = new Map(); // 插件页面的 window → { promise, done }
 const left = new WeakSet(); // 已经通知过、回过话（或等超时了）的
-export function leave(frame) {
+export async function leave(frame, carrying = false) {
   const win = frame?.contentWindow;
-  if (!win || left.has(win)) return Promise.resolve();
+  if (win && carrying && !entered.has(win)) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, OUT_WAIT);
+      const others = entering.get(win);
+      entering.set(win, () => {
+        clearTimeout(timer);
+        others?.();
+        resolve();
+      });
+    });
+    entering.delete(win);
+  }
+  if (!win || !ready.has(win) || left.has(win)) return;
   if (!waiting.has(win)) {
     let done;
     const promise = new Promise((resolve) => {
@@ -38,43 +63,53 @@ export function leave(frame) {
 }
 
 // 插件设置窗口点「保存」时调这个：让插件自己的设置页存（helper.onSave 登记的，可以是 async）。插件报错（如有填错的）就 reject，
-// 带着它的说明；页面没登记就马上回话。存的是用户的设置，等得久一些（SAVE_WAIT），页面坏了没回话才算失败
+// 带着它的说明；页面没登记就马上回话。存的是用户的设置，等得久一些（SAVE_WAIT），页面坏了没回话才算失败。
+// 上一次还没存完又调：等它完了再存一次（两次之间可能改过内容），这期间再调多少次都合用后面这一次
 const SAVE_WAIT = 10000;
-const saving = new Map(); // 插件页面的 window → 收到 saveDone 时调的
+const saving = new Map(); // 插件页面的 window → { promise, done 收到 saveDone 时调的, next 排在后面的那次 }
 export function savePage(frame) {
   const win = frame?.contentWindow;
   if (!win) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+  const now = saving.get(win);
+  if (now) return (now.next ??= now.promise.catch(() => {}).then(() => savePage(frame)));
+  let done;
+  const promise = new Promise((resolve, reject) => {
     // 超时：error 里只标 timeout，给人看的话由显示它的页面写（这里是通道，不管界面语言）
     const timer = setTimeout(() => done({ timeout: true }), SAVE_WAIT);
-    const done = (msg) => {
+    done = (msg) => {
       clearTimeout(timer);
       saving.delete(win);
       if (msg.timeout) reject(Object.assign(new Error("timeout"), { timeout: true }));
       else if (msg.error) reject(new Error(msg.error));
       else resolve();
     };
-    saving.set(win, done);
-    win.postMessage({ __helper: 1, event: "save" }, "*");
   });
+  saving.set(win, { promise, done });
+  win.postMessage({ __helper: 1, event: "save" }, "*");
+  return promise;
 }
 
 // 分离成独立窗口前调这个：问插件要带到新窗口的东西（helper.onDetach 登记的函数返回的），最多等 OUT_WAIT 毫秒，没登记、超时都是 null。
-// 新窗口里插件重新加载，onEnter 的 state 就是它（只在内存里传，不写硬盘：翻译插件带走已经翻好的结果，不用再发一次请求）
-const detaching = new Map(); // 插件页面的 window → resolve
+// 新窗口里插件重新加载，onEnter 的 state 就是它（只在内存里传，不写硬盘：翻译插件带走已经翻好的结果，不用再发一次请求）。
+// 上一次还没回话又调：合用同一次
+const detaching = new Map(); // 插件页面的 window → { promise, done }
 export function detachState(frame) {
   const win = frame?.contentWindow;
-  if (!win) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => done(null), OUT_WAIT);
-    const done = (state) => {
-      clearTimeout(timer);
-      detaching.delete(win);
-      resolve(state);
-    };
-    detaching.set(win, done);
+  if (!win || !ready.has(win)) return Promise.resolve(null);
+  if (!detaching.has(win)) {
+    let done;
+    const promise = new Promise((resolve) => {
+      const timer = setTimeout(() => done(null), OUT_WAIT);
+      done = (state) => {
+        clearTimeout(timer);
+        detaching.delete(win);
+        resolve(state);
+      };
+    });
+    detaching.set(win, { promise, done });
     win.postMessage({ __helper: 1, event: "detach" }, "*");
-  });
+  }
+  return detaching.get(win).promise;
 }
 
 // helper.fetch：内容在 Rust 那边按字节收发，和这里之间用 base64 传（src-tauri/src/http.rs）。
@@ -139,7 +174,8 @@ export async function hostFetchStream(plugin, args, onChunk) {
   return head;
 }
 
-// resolve(source)：消息来自哪个 iframe 的 window → { hit, local } 或 null（不认识的来源一律不理）
+// resolve(source)：消息来自哪个 iframe 的 window → { hit, local, failed } 或 null（不认识的来源一律不理）。
+// failed(接口名, 错误)：接口没做成时另外告诉父页面一声（可不给）
 export function listenPlugins(resolve) {
   let queue = Promise.resolve();
   const hostCall = (plugin, method, args) => {
@@ -150,12 +186,13 @@ export function listenPlugins(resolve) {
   window.addEventListener("message", async (e) => {
     const msg = e.data;
     if (msg?.__helper === 1 && msg.event === "outDone") return waiting.get(e.source)?.done();
-    if (msg?.__helper === 1 && msg.event === "detachDone") return detaching.get(e.source)?.(msg.state ?? null);
-    if (msg?.__helper === 1 && msg.event === "saveDone") return saving.get(e.source)?.(msg);
+    if (msg?.__helper === 1 && msg.event === "detachDone") return detaching.get(e.source)?.done(msg.state ?? null);
+    if (msg?.__helper === 1 && msg.event === "saveDone") return saving.get(e.source)?.done(msg);
     if (!msg || msg.__helper !== 1 || !msg.method) return;
     const found = resolve(e.source);
     if (!found) return;
-    const { hit, local } = found;
+    ready.add(e.source);
+    const { hit, local, failed } = found;
     const reply = { __helper: 1, id: msg.id };
     const args = msg.args ?? {};
     try {
@@ -172,6 +209,7 @@ export function listenPlugins(resolve) {
     } catch (err) {
       reply.ok = false;
       reply.error = String(err);
+      failed?.(msg.method, err);
     }
     e.source.postMessage(reply, e.origin);
   });

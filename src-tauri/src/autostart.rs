@@ -1,6 +1,9 @@
 //! 开机自启，两种方式（只在 Windows 上有效）：
 //! - 普通权限：当前用户「启动」注册表项（和任务管理器「启动」页是同一处）；
 //! - 以管理员身份运行：任务计划，登录时以最高权限启动，不弹确认框（注册表启动项做不到这一点）。
+//!   直接调任务计划程序的 COM 接口（同 PowerToys 的 auto_start_helper.cpp），不经过 schtasks 命令：schtasks 建任务要先把定义写成文件，
+//!   放在用户能写的临时文件夹里，别的普通权限程序可以抢在它读之前换掉内容，得到登录时的管理员权限；
+//!   它的报错还是按系统代码页输出的，接口的报错直接是 Unicode。
 //!
 //! 名字 Pluckr 在 src-tauri/windows/hooks.nsh（卸载时清理）里也用到，改名要一起改。
 
@@ -10,7 +13,10 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// 任务计划定义：登录时以最高权限启动；不限运行时长、用电池也启动
-/// （用 schtasks 命令行直接建的任务默认 72 小时后被杀、拔掉电源不启动，常驻程序不能用默认值）
+/// （默认是 72 小时后被杀、拔掉电源不启动，常驻程序不能用默认值）。
+/// 优先级 4：CPU、磁盘、内存优先级都是正常，和用户自己双击启动的一样（PowerToys 也用 4）。默认的 7 三样都偏低，5、6 的内存优先级偏低，
+/// 而且子进程（WebView2）跟着低，电脑忙时唤起变慢、低级钩子更容易超时被摘。对照表：
+/// https://learn.microsoft.com/windows/win32/taskschd/taskschedulerschema-priority-settingstype-element
 #[cfg_attr(not(windows), allow(dead_code))] // 只在 Windows 上调用，纯逻辑在各平台都能测
 pub fn task_xml(user: &str, exe: &str) -> String {
     let (user, exe) = (xml_escape(user), xml_escape(exe));
@@ -33,7 +39,7 @@ pub fn task_xml(user: &str, exe: &str) -> String {
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec><Command>{exe}</Command></Exec>
@@ -46,15 +52,17 @@ pub fn task_xml(user: &str, exe: &str) -> String {
 #[cfg(windows)]
 mod imp {
     const NAME: &str = "Pluckr";
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    use windows::core::{w, PCWSTR};
+    use windows::core::{w, BSTR, PCWSTR};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::Registry::{
         RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY,
         RRF_RT_REG_SZ,
     };
-    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    use windows::Win32::System::TaskScheduler::{
+        ITaskFolder, ITaskService, TaskScheduler, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    };
+    use windows::Win32::System::Variant::VARIANT;
 
     const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
     /// 任务管理器「启动」页的开关记在这里：首字节为奇数 = 被禁用
@@ -112,45 +120,45 @@ mod imp {
         Ok(())
     }
 
-    fn schtasks(args: &[&str]) -> Result<(), String> {
-        let out = Command::new("schtasks")
-            .args(args)
-            .creation_flags(CREATE_NO_WINDOW.0) // 不弹黑色命令行窗口
-            .output()
-            .map_err(|e| crate::tr!("无法设置「开机时启动」：{e}", "Couldn't set Run at startup: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    /// 在任务计划程序的根文件夹上做一件事
+    fn with_root<T>(f: impl FnOnce(&ITaskFolder) -> windows::core::Result<T>) -> windows::core::Result<T> {
+        let _com = crate::apps::Com::init();
+        // 四个参数都空 = 连本机、用当前用户
+        let none = VARIANT::default();
+        unsafe {
+            let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            service.Connect(&none, &none, &none, &none)?;
+            f(&service.GetFolder(&BSTR::from("\\"))?)
         }
     }
 
+    /// 按定义登记任务。用户、权限都写在定义里，参数留空。flags 是 TASK_CREATION
+    pub(super) fn register(xml: &str, flags: i32) -> windows::core::Result<()> {
+        let none = VARIANT::default();
+        with_root(|root| unsafe {
+            match root.RegisterTask(&BSTR::from(NAME), &BSTR::from(xml), flags, &none, &none, TASK_LOGON_INTERACTIVE_TOKEN, &none) {
+                // 只检查不登记（TASK_VALIDATE_ONLY）时成功也不返回任务，windows 库把空的当成出错，错误码是 0
+                Err(e) if e.code().is_err() => Err(e),
+                _ => Ok(()),
+            }
+        })
+    }
+
     fn task_exists() -> bool {
-        schtasks(&["/query", "/tn", NAME]).is_ok()
+        with_root(|root| unsafe { root.GetTask(&BSTR::from(NAME)) }.map(|_| ())).is_ok()
     }
 
     /// 建任务要管理员权限
     fn create_task() -> Result<(), String> {
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap_or_default(),
-            std::env::var("USERNAME").unwrap_or_default()
-        );
-        // XML 里声明了 UTF-16，文件就按 UTF-16（带 BOM）写
-        let bytes: Vec<u8> = std::iter::once(0xFEFFu16)
-            .chain(super::task_xml(&user, &exe()?).encode_utf16())
-            .flat_map(|u| u.to_le_bytes())
-            .collect();
-        let path = std::env::temp_dir().join("pluckr-task.xml");
-        std::fs::write(&path, bytes).map_err(|e| crate::tr!("无法设置「开机时启动」：{e}", "Couldn't set Run at startup: {e}"))?;
-        let result = schtasks(&["/create", "/tn", NAME, "/xml", &path.display().to_string(), "/f"]);
-        let _ = std::fs::remove_file(&path);
-        result.map_err(|e| crate::tr!("无法开启「开机时启动」，请以管理员身份运行 Pluckr 后重试：{e}", "Couldn't turn on Run at startup. Run Pluckr as administrator and try again: {e}"))
+        let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+        let xml = super::task_xml(&user, &exe()?);
+        register(&xml, TASK_CREATE_OR_UPDATE.0)
+            .map_err(|e| crate::tr!("无法开启「开机时启动」，请以管理员身份运行 Pluckr 后重试：{}", "Couldn't turn on Run at startup. Run Pluckr as administrator and try again: {}", e.message()))
     }
 
     fn delete_task() -> Result<(), String> {
-        schtasks(&["/delete", "/tn", NAME, "/f"])
-            .map_err(|e| crate::tr!("无法关闭「开机时启动」，请以管理员身份运行 Pluckr 后重试：{e}", "Couldn't turn off Run at startup. Run Pluckr as administrator and try again: {e}"))
+        with_root(|root| unsafe { root.DeleteTask(&BSTR::from(NAME), 0) })
+            .map_err(|e| crate::tr!("无法关闭「开机时启动」，请以管理员身份运行 Pluckr 后重试：{}", "Couldn't turn off Run at startup. Run Pluckr as administrator and try again: {}", e.message()))
     }
 
     pub fn is_enabled() -> bool {
@@ -205,9 +213,24 @@ mod tests {
             "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
             "<LogonTrigger><Enabled>true</Enabled><UserId>PC\\alice</UserId></LogonTrigger>",
             r"<Command>C:\Program Files\Pluckr\pluckr.exe</Command>",
+            "<Priority>4</Priority>",
         ] {
             assert!(xml.contains(must), "缺少：{must}");
         }
+    }
+
+    /// 只让任务计划程序检查定义，不真的登记（TASK_VALIDATE_ONLY）
+    #[cfg(windows)]
+    #[test]
+    fn task_scheduler_accepts_the_definition() {
+        use windows::Win32::System::TaskScheduler::TASK_VALIDATE_ONLY;
+        // 从 SSH 里跑测试时 USERDOMAIN 可能是工作组名，不是本机名
+        let var = |name| std::env::var(name).unwrap();
+        let xml = task_xml(&format!("{}\\{}", var("COMPUTERNAME"), var("USERNAME")), r"C:\Program Files\Pluckr\pluckr.exe");
+        imp::register(&xml, TASK_VALIDATE_ONLY.0).unwrap();
+        // 反例：只有优先级超出 0～10
+        let bad = xml.replace("<Priority>4<", "<Priority>11<");
+        assert!(imp::register(&bad, TASK_VALIDATE_ONLY.0).is_err());
     }
 
     #[test]

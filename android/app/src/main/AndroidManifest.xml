@@ -44,13 +44,13 @@
             </intent-filter>
         </activity>
 
-        <!-- 分享菜单里的「发送到电脑」：透明，接到内容交给前台服务就关 -->
+        <!-- 分享菜单里的「发送到电脑」：透明，接到内容交给前台服务就关。
+             不能设 noHistory：第一次发要申请通知权限，noHistory 的界面收不到申请结果；关闭由 TransparentActivity 负责 -->
         <activity
             android:name=".ShareActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/share_label"
-            android:noHistory="true"
             android:theme="@style/TransparentTheme">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -69,7 +69,6 @@
             android:name=".ClipboardActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:noHistory="true"
             android:theme="@style/TransparentTheme" />
 
         <service

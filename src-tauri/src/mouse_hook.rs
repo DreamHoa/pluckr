@@ -26,20 +26,22 @@ static SEEN: AtomicU32 = AtomicU32::new(0);
 static SWALLOWING: AtomicBool = AtomicBool::new(false);
 
 /// 按设置装上 / 卸下鼠标钩子（shortcuts::apply 里调）。None = 唤起键不是鼠标键：钩子卸下，
-/// 侧键完全还给系统，本软件不再看任何鼠标事件
-pub fn set_button(button: Option<u16>) {
+/// 侧键完全还给系统，本软件不再看任何鼠标事件。装不上返回原因；下次再调会再装一次
+pub fn set_button(button: Option<u16>) -> Result<(), String> {
     let button = button.unwrap_or(0);
+    // 要不要钩子和装、卸在同一把锁里定：先定好再拿锁的话，两处同时调时后装上的会被先算好的「不需要」卸掉
+    let mut tid = HOOK_THREAD.lock().unwrap();
     if BUTTON.swap(button, Relaxed) != button {
         crate::log!(Info, "面板唤起键（鼠标）：{}", ["关", "后退键", "前进键"].get(button as usize).unwrap_or(&"?"));
     }
-    let mut tid = HOOK_THREAD.lock().unwrap();
     if button != 0 && *tid == 0 {
-        *tid = crate::win_hook::install(WH_MOUSE_LL, hook_proc, &SEEN).unwrap_or(0);
+        *tid = crate::win_hook::install(WH_MOUSE_LL, hook_proc, &SEEN)?;
     } else if button == 0 && *tid != 0 {
         crate::win_hook::uninstall(*tid);
         *tid = 0;
         SWALLOWING.store(false, Relaxed);
     }
+    Ok(())
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

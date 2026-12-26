@@ -56,7 +56,7 @@ const run = async (text, collapse = false, known = {}) => {
   return mode === "dict" ? lookupWord(text, collapse) : translate(text, known);
 };
 
-// 这一次翻译（lib/job.js）：哪段文字、各家已经翻好的结果、正翻到一半的 { text, results: { 服务 id: { out } }, partial, ask }
+// 这一次翻译（lib/job.js）：哪段文字、各家已经翻好的结果、正翻到一半的 { text, results: { 服务 id: { out, cut } }, partial, ask }
 let job = null;
 // 「一次一家」里选中的是哪家（服务 id）。点卡片时存进 helper.db（键 picked），下次打开还是它；
 // 没选过、或那家关掉了，就是排第一的
@@ -78,7 +78,16 @@ helper.onDetach(() => ({
 const fit = new ResizeObserver(() => helper.setHeight(Math.ceil(document.body.getBoundingClientRect().height)));
 
 helper.onEnter(async ({ code, text, type, where: w, state }) => {
-  mode = code === "dict" ? "dict" : "translate";
+  const opened = code === "dict" ? "dict" : "translate";
+  // 独立窗口开着时换了另一个功能打开：输入框里的字留着，那个功能的结果收掉
+  if (opened !== mode) {
+    ++seq;
+    job = null;
+    shown = "";
+    results.replaceChildren();
+    tabs.hidden = true;
+  }
+  mode = opened;
   where = w;
   const saved = helper.db.get("picked");
   const fill = mode === "translate" && where !== "auto";
@@ -87,22 +96,25 @@ helper.onEnter(async ({ code, text, type, where: w, state }) => {
   // 分离成独立窗口后重新打开的（state，见上面的 onDetach）：照分离前的来，不看打开面板时带的文字。
   // 搜索框里打关键字打开的（type = keyword），打的字是关键字不是要翻的文字
   const t = state ? state.text || "" : type === "keyword" ? "" : (text || "").trim();
-  const typed = state ? (state.input ?? t) : t;
   // 自动运行区只显示结果；面板、独立窗口里都带输入框：划词打开的把文字填进去，想改可以改了再翻
   if (where !== "auto") {
     await loadSettings();
     $("input").hidden = false;
     $("enter-hint").textContent =
       settings.trigger === "input" ? L("停止输入后翻译", "Translates when typing stops") : L("Enter 翻译", "Press Enter to translate");
-    input.value = typed;
-    showCount();
     input.focus();
-    input.setSelectionRange(typed.length, typed.length);
+    // 独立窗口开着时再打开、没带新的文字：输入框里的字和译文都不动
+    const typed = state ? (state.input ?? t) : t || input.value;
+    if (typed !== input.value) {
+      input.value = typed;
+      input.setSelectionRange(typed.length, typed.length);
+    }
+    showCount();
   }
   picked = (await saved) || picked;
   if (t) run(t, where === "auto", state?.results ?? {});
   // 还没有要翻的文字：「一次一家」先把卡片摆出来
-  else if (mode === "translate") showTabs();
+  else if (mode === "translate" && !job) showTabs();
 });
 
 // 「译成」的选项：语言名只在 plugin.json 的「译成」设置项里写了一份（{ zh, en }），从那里读
@@ -253,9 +265,10 @@ function serviceBlock(id, name, bar) {
       body.className = "out";
       body.textContent = text.trimStart();
     },
-    done(text) {
+    done(text, cut) {
       body.className = "out";
       body.textContent = text;
+      if (cut) block.append(el("div", { class: "cut" }, L("译文不完整：已达到模型的输出长度上限", "Translation incomplete: the model's output limit was reached")));
       actions.append(...[pasteButton(text, `paste-${id}`), copyButton(text, `copy-${id}`, true)].filter(Boolean));
     },
     fail(message) {
@@ -300,11 +313,16 @@ function translate(text, known = {}) {
     text,
     async (s, progress) => {
       const req = await s.request(text, to, used);
-      if (!s.partial) return s.parse(await helper.fetch(req.url, req), used);
+      const result = (res) => ({ out: s.parse(res, used), ...(s.cut?.(res) && { cut: true }) });
+      if (!s.stream) return result(await helper.fetch(req.url, req));
       // 能边收边出的服务（OpenAI 兼容）：收到多少先显示多少，收完把整段照常交给 parse
       let raw = "";
-      const res = await helper.fetchStream(req.url, req, (chunk) => progress(s.partial((raw += chunk))));
-      return s.parse({ ...res, text: raw }, used);
+      const reader = s.stream();
+      const res = await helper.fetchStream(req.url, req, (chunk) => {
+        raw += chunk;
+        progress(reader.push(chunk));
+      });
+      return result({ ...res, text: raw });
     },
     known,
   );
@@ -362,7 +380,7 @@ function showResults() {
     // 这家正翻到一半（换卡片又换回来）：先把已经收到的显示出来
     if (job.partial[s.id]) block.partial(job.partial[s.id]);
     // 回来时这一块已经不在页面上（又翻了别的文字、换了卡片）就不管
-    job.ask(s).then((r) => block.node.isConnected && ("out" in r ? block.done(r.out) : block.fail(r.error)));
+    job.ask(s).then((r) => block.node.isConnected && ("out" in r ? block.done(r.out, r.cut) : block.fail(r.error)));
   }
   job.onPartial = (id, text) => blocks[id]?.node.isConnected && blocks[id].partial(text);
 }

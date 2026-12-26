@@ -307,6 +307,83 @@ test("分离成独立窗口：带走这一条和光标位置，窗口里接着�
   await done(win);
 });
 
+test("记事本存的 \\r\\n 文件：自动打开、点开、收起都不改它；接着写才存", { skip }, async () => {
+  const crlf = "# 外来\r\n正文\r\n";
+  const page = await open({ files: { "外来.md": { text: crlf, modified: NOW }, "甲.md": { text: "甲", modified: NOW - 1000 } } });
+  assert.equal(await current(page), "外来");
+  await page.click("#note-1");
+  await page.waitFor("document.querySelector('li.current .name')?.textContent === '甲'");
+  await page.click("#note-0");
+  await page.waitFor("document.querySelector('li.current .name')?.textContent === '外来'");
+  await page.out();
+  assert.deepEqual(await page.files(), { "外来.md": crlf, "甲.md": "甲" });
+  assert.deepEqual(await page.calls("files.write"), []);
+  // 光标在末尾
+  await page.type("加一行");
+  await page.out();
+  assert.equal((await page.files())["外来.md"], "# 外来\n正文\n加一行");
+  await done(page);
+});
+
+test("保存失败：点「新建」、点别的条、删除、进最近删除都停在这一条，红字留着；导出的是新写的；好了以后存得下", { skip }, async () => {
+  const page = await open({ files: { "乙.md": { text: "乙", modified: NOW }, "甲.md": { text: "甲", modified: NOW - 1000 } }, saveFileResult: null });
+  await page.eval("window.__testHost.fail['files.write'] = '磁盘已满'");
+  await page.type("新写的");
+  await page.waitFor("!document.querySelector('#error').hidden");
+  assert.ok(await page.eval("document.querySelector('#error').getBoundingClientRect().width > 100"), "红字看得见，没被工具栏挤没");
+  for (const button of ["#new", "#note-1", "#trash-entry"]) {
+    await page.click(button);
+    await page.sleep(100);
+    assert.equal(await page.text(".cm-content"), "乙新写的", `点 ${button} 后还是这一条`);
+    assert.match(await page.text("#error"), /磁盘已满/);
+  }
+  await page.click("#more");
+  await page.click("#menu-export");
+  await page.waitFor("window.__testHost.calls.some((c) => c.method === 'saveFile')");
+  assert.equal((await page.calls("saveFile"))[0].args.text, "乙新写的");
+  await page.click("#more");
+  await page.click("#menu-delete");
+  await page.sleep(100);
+  assert.equal(await page.text(".cm-content"), "乙新写的", "存不成就不删");
+  await page.eval("delete window.__testHost.fail['files.write']");
+  await page.click("#new");
+  await page.waitFor("document.querySelector('li.current .name')?.textContent === '新备忘录'", "好了以后点新建就换");
+  assert.deepEqual(await page.files(), { "乙新写的.md": "乙新写的", "甲.md": "甲" });
+  assert.equal(await page.eval("document.querySelector('#error').hidden"), true);
+  await done(page);
+});
+
+test("记到备忘录后马上收起面板：答复时文字已经存好", { skip }, async () => {
+  const page = await openPage("plugins/memo", { files: seeded() });
+  await page.eval("(window.__testHost.enter({ code: 'capture', text: '要记下的', type: 'over' }), window.__testHost.out().then(() => true))");
+  assert.equal((await page.files())["要记下的.md"], "要记下的");
+  assert.equal(Object.keys(await page.files()).length, 4);
+  await done(page);
+});
+
+test("看着最近删除时记到备忘录：回到备忘录，打开新记的", { skip }, async () => {
+  const page = await open({ files: { ...seeded(), [`.trash/${NOW}-删.md`]: "删" } });
+  await page.click("#trash-entry");
+  await page.waitFor("!document.querySelector('#trash-view').hidden");
+  await page.enter({ code: "capture", text: "新记的", type: "over" });
+  assert.equal(await page.eval("document.querySelector('#trash-view').hidden && !document.querySelector('#editor').hidden"), true);
+  assert.equal(await current(page), "新记的");
+  await done(page);
+});
+
+test("粘贴图片还没存好就换了条：图片进原来那条，现在这条不动", { skip }, async () => {
+  const page = await open({ files: { "乙.md": { text: "乙", modified: NOW }, "甲.md": { text: "甲", modified: NOW - 1000 } } });
+  await page.eval(`(() => { const w = helper.files.writeBytes; helper.files.writeBytes = async (...a) => { await new Promise((ok) => (window.__go = ok)); return w(...a); }; })()`);
+  await paste(page, [["猫.png", "image/png"]]);
+  await page.waitFor("!!window.__go");
+  await page.click("#note-1");
+  await page.waitFor("document.querySelector('li.current .name')?.textContent === '甲'");
+  await page.eval("window.__go()");
+  await page.waitFor("window.__testHost.files.get('乙.md')?.text === '乙\\n![](assets/猫.png)'", "图片接在原来那条末尾");
+  assert.equal(await page.text(".cm-content"), "甲");
+  await done(page);
+});
+
 test("英文界面", { skip }, async () => {
   const page = await open({ lang: "en", files: {} });
   assert.equal(await page.eval("document.getElementById('search').placeholder"), "Search");
@@ -692,4 +769,18 @@ test("导出：图片复制到 .md 旁边的 assets/", { skip }, async () => {
   await page.waitFor("window.__testHost.calls.some((c) => c.method === 'files.copyOut')");
   assert.deepEqual((await page.calls("files.copyOut")).map((c) => c.args), [{ name: "assets/x.png", path: "C:\\out\\assets\\x.png" }]);
   await done(page);
+});
+
+test("读不出内容的文件：不列出，列表底下说有几个；在最近删除里不显示这句", { skip }, async () => {
+  const page = await open({ files: { "a.md": "A", "gbk.md": { text: null, modified: NOW }, "big.md": { text: null, modified: NOW } } });
+  const shown = `(() => { const e = document.querySelector("#unreadable"); return e.offsetHeight ? e.textContent : null; })()`;
+  assert.equal(await page.eval(shown), "有 2 个文件过大或无法读取，未显示");
+  assert.equal(await page.eval("document.querySelectorAll('#list li').length"), 1);
+  await page.click("#trash-entry");
+  assert.equal(await page.eval(shown), null);
+  await done(page);
+  // 对照：都读得出来
+  const fine = await open({ files: { "a.md": "A" } });
+  assert.equal(await fine.eval(shown), null);
+  await done(fine);
 });

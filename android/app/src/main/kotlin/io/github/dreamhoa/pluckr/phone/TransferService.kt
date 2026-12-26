@@ -1,7 +1,7 @@
 package io.github.dreamhoa.pluckr.phone
 
 // 前台服务：真正收发的地方。分享菜单、快捷开关、首页的按钮都把活交给它，通知栏显示进度和结果。
-// 活排队，一个工作线程一个一个做；全部做完才 stopSelf。
+// 活排队，一个工作线程一个一个做；全部做完才停服务。
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -19,19 +19,33 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.app.DownloadManager
 import android.widget.Toast
-import java.io.File
 import java.io.IOException
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+
+/** 等着发的文字，凭编号取：哪次启动没送到服务，只丢那一份，后面的不会错位 */
+class PendingTexts {
+    private val texts = ConcurrentHashMap<String, String>()
+    fun put(text: String): String = UUID.randomUUID().toString().also { texts[it] = text }
+    fun take(id: String?): String? = id?.let(texts::remove)
+}
 
 class TransferService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     /** 只在主线程改：还没做完的活的个数 */
     private var pending = 0
+    /** 只在主线程用：最后收到的启动编号；还没做完的活各自用的连接 */
+    private var lastStartId = 0
+    private val clients = ArrayList<PcClient>()
+    /** 前台时限到了，正在收尾：不再更新进度通知（服务已不在前台，发了就没人收走） */
+    @Volatile private var timedOut = false
     private lateinit var notifications: NotificationManager
     private var lastProgressAt = 0L
 
@@ -45,12 +59,23 @@ class TransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        val text = if (intent?.action == ACTION_TEXT) TEXTS.take(intent.getStringExtra(EXTRA_TEXT_ID)) else null
+        val failed = failedTitle(intent?.action)
         // startForegroundService 之后要尽快调 startForeground
-        startForeground(FG_ID, progress(getString(R.string.notif_preparing), -1), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        try {
+            startForeground(FG_ID, progress(getString(R.string.notif_preparing), -1), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (_: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException：前台时限用完了（见 onTimeout），打开过一次 App 才能再传
+            result(getString(failed), getString(R.string.err_time_limit), null)
+            finishIfIdle()
+            return START_NOT_STICKY
+        }
+        timedOut = false
         // 发给哪台在提交时就定下：排队期间换了选中的电脑，排着的这些仍发给原来那台
         val target = client()
         val job: (() -> Unit)? = when (intent?.action) {
-            ACTION_TEXT -> TEXTS.poll()?.let { text -> { sendText(target, text) } }
+            ACTION_TEXT -> text?.let { { sendText(target, it) } }
             ACTION_FILES -> intent.clipData?.let { clip -> val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }; { sendFiles(target, uris) } }
             ACTION_RECEIVE -> ({ receive(target) })
             else -> null
@@ -60,13 +85,14 @@ class TransferService : Service() {
             return START_NOT_STICKY
         }
         pending++
+        target?.let(clients::add)
         worker.execute {
             try {
                 job()
             } catch (e: Exception) {
-                result(getString(R.string.send_failed), describeError(e), null)
+                result(getString(failed), detail(e), null)
             } finally {
-                main.post { pending--; finishIfIdle() }
+                main.post { pending--; clients.remove(target); finishIfIdle() }
             }
         }
         return START_NOT_STICKY
@@ -77,16 +103,38 @@ class TransferService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * 没活了就停（前台通知跟着服务一起消失）。要带最后收到的启动编号：这时可能又有一次启动已经发出、还没送到 onStartCommand，
+     * 不带编号会把它一起停掉，系统见它没来得及调 startForeground 就让 App 崩溃；带了编号，有新的启动时这次停止不算数。
+     */
     private fun finishIfIdle() {
-        if (pending == 0) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-        }
+        if (pending == 0) stopSelfResult(lastStartId)
+    }
+
+    /**
+     * 安卓 15 起 dataSync 前台服务 24 小时内累计最多 6 小时（App 回到前台重新算），到了系统调这里，几秒内不退出前台就让 App 崩溃。
+     * 正在传的和排着的都中断，各自按失败报。
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        timedOut = true
+        clients.forEach { it.abort() }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelfResult(lastStartId)
     }
 
     // ───────────── 做事 ─────────────
 
     private fun client(): PcClient? = Prefs(this).ready()?.let { (a, k) -> PcClient(a, k) }
+
+    /** 存不下是不是因为空间满了：系统的错误码在原因里，可能隔着几层 */
+    private fun storageFull(e: Throwable) = generateSequence(e) { it.cause }.any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
+
+    /** 出错的说明 */
+    private fun detail(e: Exception): String = when {
+        e is LocalException -> getString(if (e.reading) R.string.err_file_unreadable else if (storageFull(e)) R.string.err_storage_full else R.string.err_file_unsaved)
+        e is AbortedException -> getString(R.string.err_time_limit) // 只有 onTimeout 会中断
+        else -> describeError(e)
+    }
 
     private fun sendText(target: PcClient?, text: String) {
         val client = target ?: return result(getString(R.string.send_failed), getString(R.string.need_key), null)
@@ -94,7 +142,7 @@ class TransferService : Service() {
             client.sendText(text)
             result(getString(R.string.sent_text), null, null)
         } catch (e: IOException) {
-            result(getString(R.string.send_failed), describeError(e), null)
+            result(getString(R.string.send_failed), detail(e), null)
         }
     }
 
@@ -104,7 +152,7 @@ class TransferService : Service() {
         try {
             client.ping()
         } catch (e: IOException) {
-            return result(getString(R.string.send_failed), describeError(e), null)
+            return result(getString(R.string.send_failed), detail(e), null)
         }
         var sentCount = 0
         for ((i, uri) in uris.withIndex()) {
@@ -112,10 +160,10 @@ class TransferService : Service() {
             val title = if (uris.size == 1) getString(R.string.notif_sending, meta.name) else getString(R.string.notif_sending_n, meta.name, i + 1, uris.size)
             showProgress(title, 0, force = true)
             try {
-                upload(client, uri, meta) { sent -> showProgress(title, if (meta.size > 0) (sent * 1000 / meta.size).toInt() else -1) }
+                upload(client, uri, meta) { sent, total -> showProgress(title, if (total > 0) (sent * 1000 / total).toInt() else -1) }
                 sentCount++
             } catch (e: IOException) {
-                val msg = describeError(e)
+                val msg = detail(e)
                 result(
                     getString(R.string.send_failed),
                     if (uris.size == 1) msg else getString(R.string.sent_partial, sentCount, uris.size, msg),
@@ -130,7 +178,7 @@ class TransferService : Service() {
         result(getString(R.string.sent_files, sentCount), null, null)
     }
 
-    private class Meta(val name: String, val mime: String, var size: Long)
+    private class Meta(val name: String, val mime: String, val size: Long)
 
     private fun meta(uri: Uri): Meta {
         var name: String? = null
@@ -149,23 +197,11 @@ class TransferService : Service() {
         return Meta(name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "file", mime, size)
     }
 
-    /** 长度要先知道：问文件本身，其次问提供方报的大小，都不知道（管道）就先拷进缓存文件 */
-    private fun upload(client: PcClient, uri: Uri, meta: Meta, onProgress: (Long) -> Unit) {
+    /** 长度要先知道：问文件本身，其次问提供方报的大小；都不知道（管道）或报的不准，sendSource 会先拷进缓存文件 */
+    private fun upload(client: PcClient, uri: Uri, meta: Meta, onProgress: (Long, Long) -> Unit) {
         val real = try { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L } catch (_: IOException) { -1L }
-        if (real >= 0) meta.size = real
-        if (meta.size >= 0) {
-            val input = contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.err_file_unreadable))
-            input.use { client.sendFile(meta.name, meta.mime, meta.size, it, onProgress) }
-            return
-        }
-        val temp = File.createTempFile("send", null, cacheDir)
-        try {
-            (contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.err_file_unreadable))).use { i -> temp.outputStream().use { i.copyTo(it) } }
-            meta.size = temp.length()
-            temp.inputStream().use { client.sendFile(meta.name, meta.mime, meta.size, it, onProgress) }
-        } finally {
-            temp.delete()
-        }
+        val open = { contentResolver.openInputStream(uri) ?: throw IOException("no stream: $uri") }
+        client.sendSource(meta.name, meta.mime, if (real >= 0) real else meta.size, cacheDir, open, onProgress)
     }
 
     private fun receive(target: PcClient?) {
@@ -185,11 +221,11 @@ class TransferService : Service() {
                 is ClipboardReply.Files -> receiveFiles(client, reply.files)
                 is ClipboardReply.Error -> {
                     val e = TransferException(reply.status, reply.message)
-                    result(getString(R.string.receive_failed), describeError(e), null)
+                    result(getString(R.string.receive_failed), detail(e), null)
                 }
             }
         } catch (e: IOException) {
-            result(getString(R.string.receive_failed), describeError(e), null)
+            result(getString(R.string.receive_failed), detail(e), null)
         }
     }
 
@@ -206,7 +242,7 @@ class TransferService : Service() {
                     saved += saveToMediaStore(name, d.mime, d.input) { done -> showProgress(title, if (total > 0) (done * 1000 / total).toInt() else -1) }
                 }
             } catch (e: IOException) {
-                result(getString(R.string.receive_failed), describeError(e), receivedNotice(saved).open)
+                result(getString(R.string.receive_failed), detail(e), receivedNotice(saved).open)
                 return
             }
         }
@@ -258,6 +294,7 @@ class TransferService : Service() {
 
     /** 更新进度条；一秒最多刷三四次，不然通知栏被刷爆 */
     private fun showProgress(title: String, permille: Int, force: Boolean = false) {
+        if (timedOut) return
         val now = System.currentTimeMillis()
         if (!force && now - lastProgressAt < 300) return
         lastProgressAt = now
@@ -295,12 +332,24 @@ class TransferService : Service() {
         /** 结果通知的编号：整个进程里递增。服务每做完一批就停，放在实例里的话下次又从 100 开始，把上一条没点的结果顶掉 */
         private val RESULT_IDS = AtomicInteger(RESULT_ID_BASE)
 
-        /** 文字可能很大，Intent 装不下（Binder 限 1 MB）：同一个进程里直接排队，Intent 只带动作 */
-        private val TEXTS = ConcurrentLinkedQueue<String>()
+        /** 文字可能很大，Intent 装不下（Binder 限 1 MB）：留在同一个进程里，Intent 只带编号 */
+        private val TEXTS = PendingTexts()
+        private const val EXTRA_TEXT_ID = "textId"
+
+        private fun failedTitle(action: String?) = if (action == ACTION_RECEIVE) R.string.receive_failed else R.string.send_failed
+
+        /** 安卓 12 起 App 退到后台几秒后就不许开前台服务，抛 ForegroundServiceStartNotAllowedException（授权框开着时离开就可能赶上）：提示失败，不闪退 */
+        private fun start(context: Context, intent: Intent): Boolean = try {
+            context.startForegroundService(intent)
+            true
+        } catch (_: IllegalStateException) {
+            Toast.makeText(context, failedTitle(intent.action), Toast.LENGTH_LONG).show()
+            false
+        }
 
         fun sendText(context: Context, text: String) {
-            TEXTS.add(text)
-            context.startForegroundService(Intent(context, TransferService::class.java).setAction(ACTION_TEXT))
+            val id = TEXTS.put(text)
+            if (!start(context, Intent(context, TransferService::class.java).setAction(ACTION_TEXT).putExtra(EXTRA_TEXT_ID, id))) TEXTS.take(id)
         }
 
         /** 文件的内容不走 Intent，只传 URI；FLAG_GRANT_READ_URI_PERMISSION 把读权限一起交给服务 */
@@ -309,11 +358,11 @@ class TransferService : Service() {
             uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
             val intent = Intent(context, TransferService::class.java).setAction(ACTION_FILES).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             intent.clipData = clip
-            context.startForegroundService(intent)
+            start(context, intent)
         }
 
         fun receive(context: Context) {
-            context.startForegroundService(Intent(context, TransferService::class.java).setAction(ACTION_RECEIVE))
+            start(context, Intent(context, TransferService::class.java).setAction(ACTION_RECEIVE))
         }
     }
 }

@@ -5,13 +5,12 @@
 //! 图片这类二进制用 write_bytes；copy_in / copy_out 在插件文件夹和外面（完整路径）之间复制，文件内容不经过网页。
 //! 接口说明只写在 docs/plugin-format.md。
 
+use crate::fsutil::{self, TMP_SUFFIX};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// 写入时的临时文件后缀；list 不列出它们（上次写到一半断电留下的）
-const TMP_SUFFIX: &str = ".pluckr-tmp";
 /// list 带内容时，超过这么大的文件不读内容（text 为 null），免得一次读进几百 MB
 const LIST_TEXT_MAX: u64 = 4 * 1024 * 1024;
 /// 子文件夹最多几层（"a/b/c.md" 是三段）
@@ -53,12 +52,13 @@ impl Files {
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, String> {
-        let parts: Vec<&str> = name.split('/').collect();
-        if parts.len() <= MAX_DEPTH && parts.iter().all(|p| valid_name(p)) {
-            Ok(parts.iter().fold(self.dir.clone(), |dir, p| dir.join(p)))
-        } else {
-            Err(crate::tr!("文件名「{name}」无效", "Invalid file name \"{name}\""))
-        }
+        let shallow = name.split('/').count() <= MAX_DEPTH;
+        shallow.then(|| self.locate(name)).flatten().ok_or_else(|| crate::tr!("文件名「{name}」无效", "Invalid file name \"{name}\""))
+    }
+
+    /// name 在这个文件夹里的完整路径，每段都要是合规的文件名；不限几层（用户自己放进来的可能更深，页面照样能读，见 protocol.rs）
+    pub fn locate(&self, name: &str) -> Option<PathBuf> {
+        name.split('/').try_fold(self.dir.clone(), |dir, part| valid_name(part).then(|| dir.join(part)))
     }
 
     /// dir 里的文件（dir 空 = 插件文件夹本身）：[{ name, size, modified（毫秒时间戳）, text? }]，name 是文件名（不带 dir）；
@@ -85,7 +85,8 @@ impl Files {
                 let text = (meta.len() <= LIST_TEXT_MAX)
                     .then(|| fs::read(e.path()).ok())
                     .flatten()
-                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                    // 不是 UTF-8 的（如 GBK）也是 null：硬转出来是乱码，插件拿着它一保存，原文就没了
+                    .and_then(|b| String::from_utf8(b).ok());
                 item["text"] = json!(text);
             }
             out.push(item);
@@ -95,16 +96,21 @@ impl Files {
 
     pub fn read(&self, name: &str) -> Result<String, String> {
         let bytes = fs::read(self.path(name)?).map_err(io_err)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        String::from_utf8(bytes).map_err(|_| crate::tr!("「{name}」不是 UTF-8 编码", "\"{name}\" isn't UTF-8"))
     }
 
     pub fn write(&self, name: &str, text: &str) -> Result<(), String> {
         self.write_bytes(name, text.as_bytes())
     }
 
-    /// 先写临时文件，再改名盖掉原文件（同一文件夹内改名是一步完成的）；所在的子文件夹没有就建
+    /// 新建：已有同名的（文件、文件夹）就不写，返回 false
+    pub fn create(&self, name: &str, text: &str) -> Result<bool, String> {
+        fsutil::atomic_create(&self.path(name)?, text.as_bytes()).map_err(io_err)
+    }
+
+    /// 先写临时文件再换上（见 fsutil.rs）；所在的子文件夹没有就建
     pub fn write_bytes(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.replace_with(name, |tmp| fs::write(tmp, bytes))
+        fsutil::atomic_write(&self.path(name)?, bytes).map_err(io_err)
     }
 
     /// 把外面的文件 src（完整路径）复制进来，叫 name；同样先复制成临时文件再换上
@@ -112,7 +118,7 @@ impl Files {
         if !src.is_absolute() || !src.is_file() {
             return Err(crate::tr!("「{}」不存在", "\"{}\" doesn't exist", src.display()));
         }
-        self.replace_with(name, |tmp| fs::copy(src, tmp).map(|_| ()))
+        fsutil::atomic_copy(src, &self.path(name)?).map_err(io_err)
     }
 
     /// 把 name 复制到外面的 dst（完整路径，所在文件夹没有就建，已有的同名文件盖掉）
@@ -127,33 +133,15 @@ impl Files {
         fs::copy(&src, dst).map(|_| ()).map_err(io_err)
     }
 
-    fn replace_with(&self, name: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), String> {
-        let path = self.path(name)?;
-        let parent = path.parent().unwrap_or(&self.dir);
-        fs::create_dir_all(parent).map_err(io_err)?;
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(TMP_SUFFIX);
-        let tmp = PathBuf::from(tmp);
-        fill(&tmp).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            io_err(e)
-        })?;
-        crate::plugins::rename(&tmp, &path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            io_err(e)
-        })
-    }
-
     /// 改名或挪进 / 挪出子文件夹（目标所在的子文件夹没有就建）。目标已存在就报错，不盖掉；只差大小写的（A.md → a.md）是同一个文件，照改
     pub fn rename(&self, from: &str, to: &str) -> Result<(), String> {
         let (src, dst) = (self.path(from)?, self.path(to)?);
-        if dst.exists() && !from.eq_ignore_ascii_case(to) {
-            return Err(crate::tr!("「{to}」已存在", "\"{to}\" already exists"));
-        }
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(io_err)?;
         }
-        crate::plugins::rename(&src, &dst).map_err(io_err)
+        let same = from.eq_ignore_ascii_case(to);
+        let moved = if same { fsutil::rename(&src, &dst).map(|_| true) } else { fsutil::rename_new(&src, &dst, &fsutil::PATIENT) };
+        if moved.map_err(io_err)? { Ok(()) } else { Err(crate::tr!("「{to}」已存在", "\"{to}\" already exists")) }
     }
 
     /// 直接删掉（不进回收站），只删文件
@@ -298,6 +286,16 @@ mod tests {
         f.write("二.md", "二").unwrap();
         f.write("一.md", "# 一\n改过").unwrap();
         assert_eq!(f.read("一.md").unwrap(), "# 一\n改过");
+        // 不是 UTF-8 的（GBK 的「你好」）：列出来但没有内容，读就报错，不给乱码；对照：同样两个字的 UTF-8
+        fs::write(root.join("memo").join("gbk.md"), [0xc4, 0xe3, 0xba, 0xc3]).unwrap();
+        fs::write(root.join("memo").join("utf8.md"), "你好").unwrap();
+        let listed = f.list("", true).unwrap();
+        let text = |name: &str| listed.as_array().unwrap().iter().find(|x| x["name"] == name).unwrap()["text"].clone();
+        assert_eq!((text("gbk.md"), text("utf8.md")), (Value::Null, json!("你好")));
+        assert!(f.read("gbk.md").is_err());
+        assert_eq!(f.read("utf8.md").unwrap(), "你好");
+        f.remove("gbk.md").unwrap();
+        f.remove("utf8.md").unwrap();
         // 上次断电留下的临时文件不列出；没有临时文件残留
         fs::write(root.join("memo").join("三.md.pluckr-tmp"), "x").unwrap();
         let mut names: Vec<(String, Value)> = f
@@ -311,6 +309,13 @@ mod tests {
         names.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(names, vec![("一.md".into(), json!("# 一\n改过")), ("二.md".into(), json!("二"))]);
         assert!(f.list("", false).unwrap()[0].get("text").is_none());
+        // 新建：同名的不盖掉，返回 false；对照：没有的写成
+        assert!(!f.create("二.md", "新").unwrap());
+        assert_eq!(f.read("二.md").unwrap(), "二");
+        assert!(f.create("四.md", "新").unwrap());
+        assert_eq!(f.read("四.md").unwrap(), "新");
+        f.remove("四.md").unwrap();
+        assert!(f.create("../四.md", "x").is_err(), "名字不对照样报错，不是 false");
         // 改名：目标已存在就拒绝，两个文件都不动
         assert!(f.rename("一.md", "二.md").is_err());
         assert_eq!(f.read("二.md").unwrap(), "二");
